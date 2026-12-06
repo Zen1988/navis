@@ -15,7 +15,7 @@ Navis is a vendor-neutral connectivity intelligence engine designed to analyze, 
 
 For the current development status, known gaps and next steps, see [Project status](docs/STATUS.md). The project remains a prototype and the vision below is not a claim that all capabilities are complete.
 
-The latest release is [v0.1.1](https://github.com/Zen1988/navis/releases/tag/v0.1.1). See the [changelog](CHANGELOG.md) and [versioning policy](docs/RELEASING.md).
+The latest release is [v0.1.2](https://github.com/Zen1988/navis/releases/tag/v0.1.2). See the [changelog](CHANGELOG.md) and [versioning policy](docs/RELEASING.md).
 
 For installation, Ubuntu image builds, Docker/Podman and Kubernetes, see the [setup guide](docs/SETUP.md).
 
@@ -630,10 +630,10 @@ Kubernetes
 # Project Status
 
 ```text
-🚧 Design Phase
+🧪 Live Testing Phase
 ```
 
-Navis is currently focused on defining the foundational architecture, data model, and policy analysis framework.
+Navis is currently in the live testing phase — validating end-to-end ingestion, vendor normalization (Cisco ACI, VMware NSX, Palo Alto, Check Point, FortiGate, Cisco IOS), Apache AGE topology graph builds, and subnet/range connectivity tracing against real PostgreSQL/AGE deployments.
 
 ---
 
@@ -646,3 +646,10 @@ Navis is currently focused on defining the foundational architecture, data model
 Because every packet has a path.
 
 External device identities include source namespace, object class and opaque ID (for example `CMDB:NetworkNode:000012313213`). See the [integration identity contract](docs/INTEGRATION_API.md#external-device-identity-and-registered-clients) for request fields, registered-client configuration and migration 016.
+
+---
+
+# Contributors
+
+- **Zen1988**
+- **Antigravity** (AI coding assistant)
