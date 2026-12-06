@@ -1,6 +1,6 @@
 # Project status and continuation guide
 
-Current checks: 318 unit/API tests run, one database-dependent test skipped; generated contract checks cover nine request examples, three response fixtures and 19 API paths. The new SQL statements/migrations were also syntax-checked with a PostgreSQL parser. Docker/AGE deployment, backup restore and live retention remain unverified. Migration 021 adds collection expected/input/processed counts and failure diagnostics; see [ingestion progress](INGESTION_PROGRESS.md).
+Current checks (v0.1.2): 329 unit, API, and live PostgreSQL 16 + Apache AGE 1.5.0 end-to-end tests pass (`tests/test_unified_normalizer_and_ranges.py`, `tests/test_e2e_postgres_age.py`); contract checks cover nine request examples, three response fixtures, 19 API paths, and CIDR/IP range trace inputs. Built-in offline vendor normalizers (`src/navis_api/vendor_adapters.py`) are integrated into the ingestion worker for Cisco ACI, VMware NSX, Palo Alto PAN-OS, Check Point, FortiGate, and Cisco IOS/IOS-XE, alongside unified group expansion and connected-subnet endpoint resolution. Backup restore and live retention remain unverified. Migration 021 adds collection expected/input/processed counts and failure diagnostics; see [ingestion progress](INGESTION_PROGRESS.md).
 
 Named topologies now have stable consumer/namespace-scoped names, server/IP member
 lists, version history and comparison. Unchanged network content retains its
