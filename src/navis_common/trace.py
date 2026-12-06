@@ -1,7 +1,7 @@
 """Validate and expand connectivity trace requests."""
 from dataclasses import dataclass
-from ipaddress import ip_address
 import re
+from .address import parse_address_selector
 
 
 @dataclass(frozen=True)
@@ -17,7 +17,7 @@ def _addresses(value: str) -> list[str]:
     parts = re.split(r"[,;]", value)
     if not parts or any(not part.strip() for part in parts):
         raise ValueError("addresses must be nonempty and separated by commas or semicolons")
-    return list(dict.fromkeys(str(ip_address(part.strip())) for part in parts))
+    return list(dict.fromkeys(parse_address_selector(part.strip()).canonical() for part in parts))
 
 
 def expand_flows(source: str, destination: str, protocol: str, destination_port: int | None = None, *, max_flows: int = 1000, application: str | None = None) -> list[Flow]:

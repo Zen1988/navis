@@ -61,7 +61,75 @@ def validate_policy_details(details, _depth=0):
             raise ValueError("invalid application default ports")
 
 
+def _expand_group_selectors(selectors, address_groups, service_groups):
+    """Expand unified address/endpoint/service group references into standard selectors."""
+    if not isinstance(selectors, list):
+        return selectors
+    expanded = []
+
+    def resolve_address_group(name, seen):
+        if name in seen:
+            raise ValueError("cyclic address group reference: " + name)
+        if name not in address_groups:
+            raise ValueError("unknown address or endpoint group: " + name)
+        members = address_groups[name]
+        if not isinstance(members, list) or not members:
+            raise ValueError("address or endpoint group must be a nonempty list: " + name)
+        values = []
+        for member in members:
+            if not isinstance(member, str) or not member.strip():
+                raise ValueError("invalid address group member in: " + name)
+            item = member.strip()
+            if item in address_groups:
+                values.extend(resolve_address_group(item, seen | {name}))
+            else:
+                values.append(item)
+        return values
+
+    def resolve_service_group(name, seen):
+        if name in seen:
+            raise ValueError("cyclic service group reference: " + name)
+        if name not in service_groups:
+            raise ValueError("unknown service group: " + name)
+        members = service_groups[name]
+        if not isinstance(members, list) or not members:
+            raise ValueError("service group must be a nonempty list: " + name)
+        values = []
+        for member in members:
+            if isinstance(member, str) and member.strip() in service_groups:
+                values.extend(resolve_service_group(member.strip(), seen | {name}))
+            elif isinstance(member, dict):
+                values.append(member)
+            else:
+                raise ValueError("invalid service group member in: " + name)
+        return values
+
+    for selector in selectors:
+        if not isinstance(selector, dict):
+            expanded.append(selector)
+            continue
+        kind, role, value = selector.get("kind"), selector.get("role"), selector.get("value")
+        negated = selector.get("negated", False)
+        if kind in ("address_group", "endpoint_group", "group") and role in ("source", "destination"):
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError("group selector requires a group name")
+            for addr in resolve_address_group(value.strip(), frozenset()):
+                if addr.lower() == "any":
+                    expanded.append({"role": role, "kind": "any", "value": None, "negated": False})
+                else:
+                    expanded.append({"role": role, "kind": "address", "value": addr, "negated": negated})
+        elif kind == "service_group" and role == "service":
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError("service_group selector requires a group name")
+            for svc in resolve_service_group(value.strip(), frozenset()):
+                expanded.append({"role": "service", "kind": "service", "value": svc, "negated": negated})
+        else:
+            expanded.append(selector)
+    return expanded
+
+
 def validate_selectors(selectors, *, allow_empty=False):
+    from navis_common.address import parse_address_selector
     if not isinstance(selectors, list) or (not selectors and not allow_empty):
         raise ValueError("selectors must be a nonempty list; use explicit any selectors")
     roles = {"source", "destination", "service", "source_zone", "destination_zone", "interface"}
@@ -76,8 +144,8 @@ def validate_selectors(selectors, *, allow_empty=False):
                 raise ValueError("any requires null value and cannot be negated")
         elif kind == "address" and role in ("source", "destination"):
             if not isinstance(value, str):
-                raise ValueError("address must be a CIDR or host")
-            ip_network(value, strict=False)
+                raise ValueError("address must be a host, CIDR, or IP range")
+            parse_address_selector(value)
         elif kind == "service" and role == "service":
             required = {"protocol", "destination_port_start", "destination_port_end"}
             optional = {"source_port_start", "source_port_end", "tcp_flags_all", "tcp_flags_any"}
@@ -107,8 +175,26 @@ def validate_selectors(selectors, *, allow_empty=False):
 def normalize(data_type, payload):
     if data_type not in ("mac", "route", "policy", "interface", "neighbor", "nat", "security_zone"):
         raise ValueError("unsupported data type")
-    if set(payload) != {"entries"} or not isinstance(payload["entries"], list):
-        raise ValueError("payload must contain only an entries array")
+    allowed_payload_keys = {"entries"}
+    if data_type in ("policy", "nat"):
+        allowed_payload_keys |= {"groups", "address_groups", "endpoint_groups", "service_groups"}
+    if data_type == "policy":
+        allowed_payload_keys |= {"policy_applicability"}
+    if data_type == "route":
+        allowed_payload_keys |= {"table_kind"}
+    if "entries" not in payload or set(payload) - allowed_payload_keys or not isinstance(payload["entries"], list):
+        raise ValueError("payload must contain an entries array and supported metadata only")
+    address_groups = {}
+    for key in ("groups", "address_groups", "endpoint_groups"):
+        if key in payload:
+            if not isinstance(payload[key], dict):
+                raise ValueError(key + " must be an object mapping group names to address lists")
+            address_groups.update(payload[key])
+    service_groups = {}
+    if "service_groups" in payload:
+        if not isinstance(payload["service_groups"], dict):
+            raise ValueError("service_groups must be an object mapping group names to service lists")
+        service_groups.update(payload["service_groups"])
     output = []
     for item in payload["entries"]:
         if not isinstance(item, dict):
@@ -141,8 +227,8 @@ def normalize(data_type, payload):
                 raise ValueError("invalid NAT entry")
             if "details" in item and not isinstance(item["details"], dict):
                 raise ValueError("NAT details must be an object")
-            validate_selectors(item["selectors"], allow_empty=True)
-            output.append(item.copy())
+            selectors = validate_selectors(_expand_group_selectors(item["selectors"], address_groups, service_groups), allow_empty=True)
+            output.append({**item, "selectors": selectors})
         elif data_type == "mac":
             if set(item) != {"interface", "mac", "vlan"}:
                 raise ValueError("MAC entry requires interface, mac and vlan")
@@ -180,8 +266,8 @@ def normalize(data_type, payload):
                 raise ValueError("invalid policy action")
             if not isinstance(item["position"], int) or isinstance(item["position"], bool) or item["position"] < 0 or not isinstance(item["enabled"], bool):
                 raise ValueError("invalid policy position or enabled flag")
-            validate_selectors(item["selectors"], allow_empty=True)
-            output.append(item.copy())
+            selectors = validate_selectors(_expand_group_selectors(item["selectors"], address_groups, service_groups), allow_empty=True)
+            output.append({**item, "selectors": selectors})
         else:
             raise ValueError("unsupported data type")
     return output

@@ -66,7 +66,10 @@ def visibility_graph(result):
                       "kind": "trace_candidate", "status": "unverified"})
     last = hops[-1] if hops else {}
     denied = any(e.get("decision") == "deny" for hop in hops for e in hop.get("policy_evaluations", []))
-    terminal_route = (last.get("route") or {}).get("route_type") in ("discard", "reject", "blackhole", "unreachable", "prohibit")
+    terminal_route = (
+        (last.get("route") or {}).get("route_type") in ("discard", "reject", "blackhole", "unreachable", "prohibit")
+        or (last.get("route_assessment") or {}).get("status") == "no_route"
+    )
     reached = result.get("coverage", {}).get("destination_reached", False)
     # A block or explicit terminal route is not evidence of a missing device.
     if not reached and not denied and not terminal_route:

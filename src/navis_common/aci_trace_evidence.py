@@ -1,5 +1,6 @@
 """Find potentially relevant ACI candidates without issuing policy decisions."""
-from ipaddress import ip_address, ip_network
+from ipaddress import ip_network
+from .address import AddressRange, parse_address_selector
 
 
 def _list(value):
@@ -7,7 +8,7 @@ def _list(value):
 
 
 def candidate_evidence(payloads, source, destination, protocol, destination_port, limit=1000):
-    src, dst = ip_address(source), ip_address(destination)
+    src, dst = parse_address_selector(source), parse_address_selector(destination)
     matches = []
     for snapshot, payload in payloads:
         if not isinstance(payload, dict) or payload.get("kind") != "aci_fabric_evidence" or payload.get("version") != 1:
@@ -40,11 +41,15 @@ def candidate_evidence(payloads, source, destination, protocol, destination_port
                         continue
                 groups[group["native_id"]] = (set(), prefixes)
 
-        def contains(group, address):
+        def contains(group, target):
             if not isinstance(group, str):
                 return False
             addresses, prefixes = groups.get(group, (set(), []))
-            return str(address) in addresses or any(address.version == p.version and address in p for p in prefixes)
+            if target.is_single and str(target.start) in addresses:
+                return True
+            if any(target.contains(a) for a in addresses):
+                return True
+            return any(AddressRange(p.network_address, p.broadcast_address).overlaps(target) for p in prefixes)
 
         candidates = semantics.get("directional_rules", semantics.get("policy_candidates"))
         for candidate in _list(candidates):

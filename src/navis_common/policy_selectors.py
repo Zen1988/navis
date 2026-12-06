@@ -1,5 +1,27 @@
 """Evaluate a limited, explicit normalized policy subset with uncertainty."""
-from ipaddress import ip_address, ip_network
+from .address import parse_address_selector
+
+
+def _union_covers(target, ranges):
+    """Return True if the union of address ranges completely covers target."""
+    overlapping = sorted(
+        ((int(r.start), int(r.end)) for r in ranges if r.overlaps(target)),
+        key=lambda pair: pair[0],
+    )
+    if not overlapping:
+        return False
+    cur_start, cur_end = overlapping[0]
+    t_start, t_end = int(target.start), int(target.end)
+    if cur_start > t_start:
+        return False
+    for start, end in overlapping[1:]:
+        if start > cur_end + 1:
+            break
+        if end > cur_end:
+            cur_end = end
+        if cur_end >= t_end:
+            return True
+    return cur_end >= t_end
 
 
 def evaluate_rule(selectors, source, destination, protocol, destination_port, *, source_zone=None, destination_zone=None, interface=None, source_port=None, tcp_flags=None):
@@ -7,15 +29,18 @@ def evaluate_rule(selectors, source, destination, protocol, destination_port, *,
     if not selectors:
         return None
     roles = {}
+    positive_address_ranges = {}
     for selector in selectors:
         role, kind, value = selector["role"], selector["kind"], selector.get("value")
         matched = None
         if kind == "any":
             matched = True
         elif kind == "address" and role in ("source", "destination"):
-            address = ip_address(source if role == "source" else destination)
-            network = ip_network(value, strict=False)
-            matched = address.version == network.version and address in network
+            target = parse_address_selector(source if role == "source" else destination)
+            rule_range = parse_address_selector(value)
+            matched = rule_range.match_range(target)
+            if not selector.get("negated"):
+                positive_address_ranges.setdefault(role, []).append(rule_range)
         elif kind == "service" and role == "service":
             checks = [protocol.lower() == value["protocol"].lower()]
             start = value.get("destination_port_start", value.get("start"))
@@ -41,7 +66,7 @@ def evaluate_rule(selectors, source, destination, protocol, destination_port, *,
     # Repeated selectors of the same role are alternatives; different roles intersect.
     # A missing role is unknown, but a definite mismatch elsewhere still excludes the rule.
     unknown = not {"source", "destination", "service"} <= roles.keys()
-    for entries in roles.values():
+    for role, entries in roles.items():
         positives = [match for match, negated in entries if not negated]
         negatives = [match for match, negated in entries if negated]
         # Exclusions must all pass; positive entries are alternatives.
@@ -52,6 +77,10 @@ def evaluate_rule(selectors, source, destination, protocol, destination_port, *,
         if positives:
             if True in positives:
                 continue
+            if role in positive_address_ranges and None in positives:
+                target = parse_address_selector(source if role == "source" else destination)
+                if _union_covers(target, positive_address_ranges[role]):
+                    continue
             if None in positives:
                 unknown = True
             else:
@@ -98,7 +127,7 @@ def evaluate_workload(condition, source, destination, vif_external_id, traffic_d
     family = condition.get("ip_protocol")
     if family in ("IPV4", "IPV6"):
         version = 4 if family == "IPV4" else 6
-        if ip_address(source).version != version or ip_address(destination).version != version:
+        if parse_address_selector(source).start.version != version or parse_address_selector(destination).start.version != version:
             return False
     if vif_external_id is None:
         return None
@@ -115,6 +144,8 @@ def evaluate_policy(rules, default, source, destination, protocol, destination_p
     if _depth >= 32:
         return {"decision": "unknown", "rule_id": None, "reason": "inline policy depth limit reached"}
     attachment_checks = []
+    src_version = parse_address_selector(source).start.version
+    dst_version = parse_address_selector(destination).start.version
     for rule in rules:
         if not rule["enabled"]:
             continue
@@ -131,7 +162,7 @@ def evaluate_policy(rules, default, source, destination, protocol, destination_p
         if attachment:
             actual = ingress_interface if attachment.get('direction') == 'in' else egress_interface if attachment.get('direction') == 'out' else None
             interface_match = None if actual is None else actual == attachment.get('native_id')
-            if attachment.get('ip_version') != ip_address(source).version or ip_address(source).version != ip_address(destination).version:
+            if attachment.get('ip_version') != src_version or src_version != dst_version:
                 interface_match = False
             attachment_checks.append(interface_match)
         checks = (matched, app_match, zone_match, workload_match, interface_match)

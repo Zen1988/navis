@@ -1,11 +1,13 @@
 """Expose frontend/backend connection candidates without inventing LB sessions."""
 from ipaddress import ip_address
+from .address import parse_address_selector
 
 
 def candidate_evidence(payloads, source, destination, protocol, destination_port, limit=1000):
     if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
         raise ValueError("positive candidate limit required")
-    source, destination = str(ip_address(source)), str(ip_address(destination))
+    src_range, dst_range = parse_address_selector(source), parse_address_selector(destination)
+    source, destination = src_range.canonical(), dst_range.canonical()
     matches = []
     remaining = limit
     for snapshot, payload in payloads:
@@ -18,7 +20,9 @@ def candidate_evidence(payloads, source, destination, protocol, destination_port
         if not isinstance(services, list):
             continue
         for service in services:
-            if not isinstance(service, dict) or service.get("enabled") is not True or not isinstance(service.get("vip_addresses"), list) or destination not in service["vip_addresses"]:
+            if not isinstance(service, dict) or service.get("enabled") is not True or not isinstance(service.get("vip_addresses"), list):
+                continue
+            if not any(dst_range.contains(vip) for vip in service["vip_addresses"]):
                 continue
             if not all(isinstance(service.get(k), str) for k in ("uuid", "vrf_uuid", "tenant_uuid")) or not isinstance(service.get("listeners"), list) or not isinstance(service.get("backends"), list):
                 continue

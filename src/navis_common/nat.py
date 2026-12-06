@@ -62,9 +62,12 @@ def evaluate_nat(rules, packet, *, complete, source_zone=None, destination_zone=
             return packet, {"status": "unknown", "rule_id": rule["rule_id"], "reason": "unsupported translation"}
         changes = {}
         if "address" in translation:
+            from .address import parse_address_selector
             address = ip_address(translation["address"])
-            existing = ip_address(packet.source if kind == "source" else packet.destination)
-            if address.version != existing.version:
+            existing = parse_address_selector(packet.source if kind == "source" else packet.destination)
+            if not existing.is_single:
+                return packet, {"status": "unknown", "rule_id": rule["rule_id"], "reason": "single-host NAT on multi-address range requires host trace"}
+            if address.version != existing.start.version:
                 return packet, {"status": "unknown", "rule_id": rule["rule_id"], "reason": "address family translation unsupported"}
             changes[kind] = str(address)
         if "port" in translation:

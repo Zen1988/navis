@@ -1,6 +1,7 @@
 """Destination-first database trace foundation; does not infer reachability."""
-from ipaddress import ip_address
+from ipaddress import ip_network
 from .graph_trace import next_hops, peer_interfaces
+from navis_common.address import AddressRange, parse_address_selector
 from navis_common.policy_selectors import evaluate_policy
 from navis_common.nat import Packet, evaluate_nat, reverse_session_packet
 from dataclasses import asdict
@@ -70,7 +71,7 @@ class PostgresTraceProcessor:
                     destination_ambiguous = len(destination) > 1
                     visited = set()
                     packet = Packet(flow.source, flow.destination, flow.protocol, flow.destination_port, getattr(request, "source_port", None))
-                    ingress = None
+                    ingress = source[0]["interface"] if (len(source) == 1 and source[0].get("match_kind") == "connected_subnet") else None
                     vrf = source[0]["vrf"] if current else None
                     # Follow known evidence toward an external/unmanaged address
                     # even when its destination is absent from inventory.
@@ -87,7 +88,7 @@ class PostgresTraceProcessor:
                             WHERE bs.graph_build_id=%s AND s.device_id=%s AND pr.enabled ORDER BY pr.position""", (request.graph_build_id, current))
                         hop["policy_evidence"] = [{"enforcement_point": ep, "rule_id": rule, "action": action, "details": details} for ep, rule, action, details in cur.fetchall()]
                         policy_packet = packet
-                        hop["policy_evaluations"] = self._policies(cur, request.graph_build_id, current, policy_packet, application=flow.application)
+                        hop["policy_evaluations"] = self._policies(cur, request.graph_build_id, current, policy_packet, ingress, None, application=flow.application)
                         hop["packet_before"] = asdict(packet)
                         packet, nat_evidence = self._nat(cur, request.graph_build_id, current, packet,
                                                         dataset=dataset, vrf=vrf, ingress=ingress)
@@ -99,12 +100,28 @@ class PostgresTraceProcessor:
                         if packet.destination != policy_packet.destination:
                             translated = self._endpoints(cur, dataset, request.graph_build_id, packet.destination)
                             hop["translated_destination_candidates"] = translated
+                            destination = translated
                             target = translated[0]["device_id"] if len(translated) == 1 else None
                             destination_ambiguous = len(translated) > 1
                             if destination_ambiguous:
                                 hop["stop_reason"] = "translated destination is missing or ambiguous"
                                 break
                         if current == target:
+                            hop["ingress_interface"] = ingress
+                            dst_egress = destination[0]["interface"] if (len(destination) == 1 and destination[0].get("match_kind") == "connected_subnet") else None
+                            hop["egress_interface"] = dst_egress
+                            if ingress is not None or dst_egress is not None:
+                                hop["policy_evaluations"] = self._policies(cur, request.graph_build_id, current, policy_packet, ingress, dst_egress, application=flow.application)
+                            for evaluation in hop["policy_evaluations"]:
+                                if evaluation["decision"] == "deny":
+                                    memberships = self._zone_memberships(cur, request.graph_build_id, current, evaluation["enforcement_point"])
+                                    hop.setdefault("recommendations", []).append(rule_recommendation(
+                                        device_id=current, source=policy_packet.source, destination=policy_packet.destination,
+                                        protocol=policy_packet.protocol, destination_port=policy_packet.destination_port,
+                                        ingress=ingress, egress=dst_egress, memberships=memberships,
+                                        reason=evaluation["reason"]))
+                            if any(evaluation["decision"] == "deny" for evaluation in hop["policy_evaluations"]):
+                                hop["stop_reason"] = "policy denied traffic"
                             break
                         candidates = self._routes(cur, dataset, request.graph_build_id, {"device_id": current, "vrf": vrf}, packet.destination) if vrf else []
                         cur.execute("""SELECT c.coverage, c.details FROM navis.graph_dataset_snapshot ds
@@ -115,12 +132,24 @@ class PostgresTraceProcessor:
                         coverage_complete = len(route_coverage) == 1 and route_coverage[0][0] == "complete"
                         table_kind = (route_coverage[0][1] or {}).get("table_kind") if len(route_coverage) == 1 else None
                         hop["route_assessment"] = select_routes(packet.destination, candidates, complete=coverage_complete, table_kind=table_kind)
-                        if not candidates:
-                            hop["stop_reason"] = "No matching route data was found for this device and routing context"
+                        target_range = parse_address_selector(packet.destination)
+                        covering = [
+                            r for r in candidates
+                            if AddressRange(ip_network(r["prefix"]).network_address, ip_network(r["prefix"]).broadcast_address).contains_range(target_range)
+                        ]
+                        if not covering:
+                            if candidates:
+                                hop["stop_reason"] = "destination range is split across multiple routes"
+                            elif hop["route_assessment"]["status"] == "no_route":
+                                hop["stop_reason"] = "no matching installed route on router"
+                            else:
+                                hop["stop_reason"] = "No matching route data was found for this device and routing context"
                             break
-                        from ipaddress import ip_network
-                        best = ip_network(candidates[0]["prefix"]).prefixlen
-                        selected = [r for r in candidates if ip_network(r["prefix"]).prefixlen == best]
+                        best = max(ip_network(r["prefix"]).prefixlen for r in covering)
+                        if any(ip_network(r["prefix"]).prefixlen > best for r in candidates if r not in covering):
+                            hop["stop_reason"] = "destination range is split by a more-specific route"
+                            break
+                        selected = [r for r in covering if ip_network(r["prefix"]).prefixlen == best]
                         if len(selected) != 1:
                             hop["stop_reason"] = "Multiple equally specific route candidates require resolution"
                             break
@@ -137,6 +166,9 @@ class PostgresTraceProcessor:
                                 break
                             graph_route_id = resolution["chain"][-1]["route_id"]
                             hop["resolved_egress_interface"] = resolution["interface"]
+                        if selected[0]["route_type"] == "discard":
+                            hop["stop_reason"] = "discard route dropped traffic"
+                            break
                         if selected[0]["route_type"] not in ("forward", "connected"):
                             hop["stop_reason"] = "route behavior requires explicit evaluation"
                             break
@@ -340,6 +372,19 @@ class PostgresTraceProcessor:
                 evidence_unchanged=result["coverage"].get("relational_evidence_unchanged", False))
             result["coverage"]["complete"] = combined_coverage["complete"]
             result["coverage"]["missing"] = combined_coverage["missing"]
+            forward_complete = (
+                forwarding == "allow"
+                and policy == "allow"
+                and nat == "allow"
+                and result["coverage"].get("relational_evidence_unchanged", False)
+            )
+            final_verdict = derive_verdict(
+                result["hops"],
+                destination_reached=result["coverage"].get("destination_reached", False),
+                evidence_complete=forward_complete,
+            )
+            result["verdict"] = final_verdict
+            result["status"] = final_verdict["status"]
             result["connection_verdict"] = connection_verdict(forwarding=forwarding, nat=nat, policy=policy,
                                                                return_path=return_path, alternatives_complete=alternatives_complete,
                                                                all_paths_blocked=all_blocked)
@@ -567,7 +612,8 @@ class PostgresTraceProcessor:
             for rule_id, native_id, enabled, details in cur.fetchall():
                 cur.execute("SELECT kind,specification FROM navis.nat_translation WHERE nat_rule_id=%s ORDER BY id", (rule_id,))
                 translations = cur.fetchall()
-                cur.execute("""SELECT ns.role,ns.negated,ns.matches_any,ao.prefix::text,
+                cur.execute("""SELECT ns.role,ns.negated,ns.matches_any,
+                    COALESCE(ao.prefix::text, CASE WHEN ao.range_start IS NOT NULL AND ao.range_end IS NOT NULL THEN host(ao.range_start) || '-' || host(ao.range_end) END),
                     so.protocol,so.destination_port_start,so.destination_port_end,
                     so.source_port_start,so.source_port_end,so.details,
                     ns.security_zone_id,ns.interface_id
@@ -618,7 +664,8 @@ class PostgresTraceProcessor:
             cur.execute("SELECT id,native_rule_id,action,enabled,details FROM navis.policy_rule WHERE rule_set_id=%s ORDER BY position", (rule_set,))
             rules = []
             for rule_id, native_id, action, enabled, details in cur.fetchall():
-                cur.execute("""SELECT ps.role,ps.negated,ps.matches_any,ao.prefix::text,
+                cur.execute("""SELECT ps.role,ps.negated,ps.matches_any,
+                        COALESCE(ao.prefix::text, CASE WHEN ao.range_start IS NOT NULL AND ao.range_end IS NOT NULL THEN host(ao.range_start) || '-' || host(ao.range_end) END),
                         so.protocol,so.destination_port_start,so.destination_port_end,
                         ps.security_zone_id,ps.interface_id,
                         so.source_port_start,so.source_port_end,so.details
@@ -678,32 +725,92 @@ class PostgresTraceProcessor:
 
     @staticmethod
     def _endpoints(cur, dataset, build_id, address):
-        ip_address(address)
-        cur.execute("""SELECT DISTINCT s.device_id, i.id, i.native_id, rc.native_id
+        target = parse_address_selector(address)
+        if target.is_single:
+            host_ip = str(target.start)
+            cur.execute("""SELECT DISTINCT s.device_id, i.id, i.native_id, rc.native_id
+                FROM navis.graph_dataset_snapshot ds
+                JOIN navis.graph_build_snapshot bs ON bs.snapshot_id=ds.snapshot_id AND bs.graph_build_id=%s
+                JOIN navis.device_snapshot s ON s.id=ds.snapshot_id AND s.device_id=ds.device_id
+                JOIN navis.interface i ON i.snapshot_id=s.id
+                JOIN navis.interface_address a ON a.interface_id=i.id
+                LEFT JOIN navis.routing_context rc ON rc.id=i.routing_context_id
+                WHERE ds.dataset_id=%s AND ds.data_type='interface' AND host(a.address)=host(%s::inet)
+                ORDER BY s.device_id,i.id""", (build_id, dataset, host_ip))
+            exact = [{"device_id": str(device), "interface_id": str(interface), "interface": name, "vrf": vrf}
+                     for device, interface, name, vrf in cur.fetchall()]
+            if exact:
+                return exact
+            cur.execute("""SELECT DISTINCT s.device_id, i.id, i.native_id, rc.native_id, masklen(a.address)
+                FROM navis.graph_dataset_snapshot ds
+                JOIN navis.graph_build_snapshot bs ON bs.snapshot_id=ds.snapshot_id AND bs.graph_build_id=%s
+                JOIN navis.device_snapshot s ON s.id=ds.snapshot_id AND s.device_id=ds.device_id
+                JOIN navis.interface i ON i.snapshot_id=s.id
+                JOIN navis.interface_address a ON a.interface_id=i.id
+                LEFT JOIN navis.routing_context rc ON rc.id=i.routing_context_id
+                WHERE ds.dataset_id=%s AND ds.data_type='interface'
+                  AND family(a.address)=family(%s::inet)
+                  AND masklen(a.address) < (CASE WHEN family(a.address)=4 THEN 32 ELSE 128 END)
+                  AND network(a.address) >>= %s::inet
+                ORDER BY masklen(a.address) DESC, s.device_id, i.id""", (build_id, dataset, host_ip, host_ip))
+            rows = cur.fetchall()
+            if not rows:
+                return []
+            best = rows[0][4]
+            return [{"device_id": str(device), "interface_id": str(interface), "interface": name, "vrf": vrf, "match_kind": "connected_subnet"}
+                    for device, interface, name, vrf, prefixlen in rows if prefixlen == best]
+        cidrs = [str(c) for c in target.to_cidrs()]
+        cur.execute("""SELECT DISTINCT s.device_id, i.id, i.native_id, rc.native_id, network(a.address)::text, masklen(a.address)
             FROM navis.graph_dataset_snapshot ds
             JOIN navis.graph_build_snapshot bs ON bs.snapshot_id=ds.snapshot_id AND bs.graph_build_id=%s
             JOIN navis.device_snapshot s ON s.id=ds.snapshot_id AND s.device_id=ds.device_id
             JOIN navis.interface i ON i.snapshot_id=s.id
             JOIN navis.interface_address a ON a.interface_id=i.id
             LEFT JOIN navis.routing_context rc ON rc.id=i.routing_context_id
-            WHERE ds.dataset_id=%s AND ds.data_type='interface' AND host(a.address)=host(%s::inet)
-            ORDER BY s.device_id,i.id""", (build_id, dataset, address))
-        return [{"device_id": str(device), "interface_id": str(interface), "interface": name, "vrf": vrf}
-                for device, interface, name, vrf in cur.fetchall()]
+            WHERE ds.dataset_id=%s AND ds.data_type='interface'
+              AND family(a.address)=%s
+              AND network(a.address) >>= %s::cidr
+            ORDER BY masklen(a.address) DESC, s.device_id, i.id""", (build_id, dataset, target.start.version, cidrs[0]))
+        matched = []
+        for device, interface, name, vrf, net_text, prefixlen in cur.fetchall():
+            net = ip_network(net_text, strict=False)
+            if AddressRange(net.network_address, net.broadcast_address).contains_range(target):
+                matched.append((device, interface, name, vrf, prefixlen))
+        if not matched:
+            return []
+        best = matched[0][4]
+        return [{"device_id": str(device), "interface_id": str(interface), "interface": name, "vrf": vrf, "match_kind": "connected_subnet"}
+                for device, interface, name, vrf, prefixlen in matched if prefixlen == best]
 
     @staticmethod
     def _routes(cur, dataset, build_id, source, destination):
-        cur.execute("""SELECT r.id, r.destination::text, r.route_type, r.protocol, r.preference, r.metric,
-                n.next_hop_address::text, i.native_id
-            FROM navis.graph_dataset_snapshot ds
-            JOIN navis.graph_build_snapshot bs ON bs.snapshot_id=ds.snapshot_id AND bs.graph_build_id=%s
-            JOIN navis.route r ON r.snapshot_id=ds.snapshot_id
-            JOIN navis.routing_context rc ON rc.id=r.routing_context_id
-            LEFT JOIN navis.route_next_hop n ON n.route_id=r.id
-            LEFT JOIN navis.interface i ON i.id=n.interface_id
-            WHERE ds.dataset_id=%s AND ds.device_id=%s AND ds.data_type='route'
-              AND rc.native_id=%s AND r.destination >>= %s::inet
-            ORDER BY masklen(r.destination) DESC, r.id, n.id""", (build_id, dataset, source["device_id"], source["vrf"], destination))
+        target = parse_address_selector(destination)
+        if target.is_single:
+            cur.execute("""SELECT r.id, r.destination::text, r.route_type, r.protocol, r.preference, r.metric,
+                    n.next_hop_address::text, i.native_id
+                FROM navis.graph_dataset_snapshot ds
+                JOIN navis.graph_build_snapshot bs ON bs.snapshot_id=ds.snapshot_id AND bs.graph_build_id=%s
+                JOIN navis.route r ON r.snapshot_id=ds.snapshot_id
+                JOIN navis.routing_context rc ON rc.id=r.routing_context_id
+                LEFT JOIN navis.route_next_hop n ON n.route_id=r.id
+                LEFT JOIN navis.interface i ON i.id=n.interface_id
+                WHERE ds.dataset_id=%s AND ds.device_id=%s AND ds.data_type='route'
+                  AND rc.native_id=%s AND r.destination >>= %s::inet
+                ORDER BY masklen(r.destination) DESC, r.id, n.id""", (build_id, dataset, source["device_id"], source["vrf"], str(target.start)))
+        else:
+            cidrs = [str(c) for c in target.to_cidrs()]
+            cur.execute("""SELECT r.id, r.destination::text, r.route_type, r.protocol, r.preference, r.metric,
+                    n.next_hop_address::text, i.native_id
+                FROM navis.graph_dataset_snapshot ds
+                JOIN navis.graph_build_snapshot bs ON bs.snapshot_id=ds.snapshot_id AND bs.graph_build_id=%s
+                JOIN navis.route r ON r.snapshot_id=ds.snapshot_id
+                JOIN navis.routing_context rc ON rc.id=r.routing_context_id
+                LEFT JOIN navis.route_next_hop n ON n.route_id=r.id
+                LEFT JOIN navis.interface i ON i.id=n.interface_id
+                WHERE ds.dataset_id=%s AND ds.device_id=%s AND ds.data_type='route'
+                  AND rc.native_id=%s AND family(r.destination)=%s
+                  AND r.destination && ANY(%s::cidr[])
+                ORDER BY masklen(r.destination) DESC, r.id, n.id""", (build_id, dataset, source["device_id"], source["vrf"], target.start.version, cidrs))
         return [{"route_id": str(r), "prefix": prefix, "route_type": kind, "protocol": protocol,
                  "preference": preference, "metric": metric, "next_hop": hop, "interface": interface}
                 for r, prefix, kind, protocol, preference, metric, hop, interface in cur.fetchall()]

@@ -16,7 +16,11 @@ def trace_findings(hops, source_candidates, destination_candidates):
         if hop.get("policy_coverage") in ("unknown", "partial", "conflicting"):
             findings.append({"code": "POLICY_COVERAGE_INCOMPLETE", "device_id": device,
                              "message": "Policy configuration for this device is missing, partial, or conflicting."})
-        if hop.get("stop_reason") and hop["stop_reason"] != "policy denied traffic":
+        if hop.get("stop_reason") and hop["stop_reason"] not in (
+            "policy denied traffic",
+            "discard route dropped traffic",
+            "no matching installed route on router",
+        ):
             findings.append({"code": "PATH_EVIDENCE_MISSING", "device_id": device, "message": hop["stop_reason"]})
         for kind, evaluation in (("POLICY_EVIDENCE_INCOMPLETE", hop.get("policy_evaluations", [])), ("NAT_EVIDENCE_INCOMPLETE", hop.get("nat_evidence", []))):
             for item in evaluation:

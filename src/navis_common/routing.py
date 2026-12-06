@@ -1,5 +1,6 @@
 """Route selection over adapter-supplied installed forwarding entries."""
 from ipaddress import ip_address, ip_network
+from .address import AddressRange, parse_address_selector
 
 
 def select_routes(destination, routes, *, complete, table_kind):
@@ -8,17 +9,27 @@ def select_routes(destination, routes, *, complete, table_kind):
     Candidate routing tables require platform-specific selection before they can
     be treated as forwarding evidence. Discard routes remain explicit outcomes.
     """
-    address = ip_address(destination)
+    target = parse_address_selector(destination)
     if not complete or table_kind != "installed":
         return {"status": "unknown", "routes": [], "reason": "installed forwarding coverage unavailable"}
     matching = []
+    partial_overlaps = []
     for route in routes:
         network = ip_network(route["prefix"], strict=True)
-        if network.version == address.version and address in network:
+        if network.version != target.start.version:
+            continue
+        route_range = AddressRange(network.network_address, network.broadcast_address)
+        if route_range.contains_range(target):
             matching.append((network.prefixlen, route))
+        elif route_range.overlaps(target):
+            partial_overlaps.append((network.prefixlen, route))
     if not matching:
+        if partial_overlaps:
+            return {"status": "unknown", "routes": [], "reason": "destination range is split across multiple routes"}
         return {"status": "no_route", "routes": [], "reason": "no matching installed route"}
     best = max(length for length, _ in matching)
+    if any(length > best for length, _ in partial_overlaps):
+        return {"status": "unknown", "routes": [], "reason": "destination range is split by a more-specific route"}
     selected = [route for length, route in matching if length == best]
     if any(route.get("route_type") not in ("forward", "connected", "discard") for route in selected):
         return {"status": "unknown", "routes": selected, "reason": "unsupported route behavior"}

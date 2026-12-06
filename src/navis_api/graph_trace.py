@@ -29,8 +29,10 @@ def next_hops(cur, graph, route_id):
             (out)-[:{link_type}]-(peer:Interface)<-[:HAS_INTERFACE]-(device:Device)
             RETURN device.id"""))
     inferred = _query(cur, graph, f"""MATCH (r:Route {{id: '{route_id}'}})-[candidate]->(peer:Interface)<-[:HAS_INTERFACE]-(device:Device) WHERE type(candidate)='NEXT_HOP_CANDIDATE' RETURN device.id""")
-    result = NextDevices(sorted({str(UUID(json.loads(str(row[0])))) for row in rows + inferred}))
-    result.inferred = bool(inferred)
+    verified = {str(UUID(json.loads(str(row[0])))) for row in rows}
+    inferred_ids = {str(UUID(json.loads(str(row[0])))) for row in inferred}
+    result = NextDevices(sorted(verified | inferred_ids))
+    result.inferred = bool(inferred_ids - verified)
     return result
 
 

@@ -8,6 +8,16 @@ def derive_verdict(hops, *, destination_reached=False, evidence_complete=False):
                 return {"status": "blocked", "scope": "candidate_path", "blocking_point": hop["device_id"],
                         "reason": evaluation.get("reason", "policy denied traffic"),
                         "rule_id": evaluation.get("rule_id")}
+        route = hop.get("route") or {}
+        if route.get("route_type") == "discard":
+            return {"status": "blocked", "scope": "candidate_path", "blocking_point": hop["device_id"],
+                    "reason": "discard route dropped traffic",
+                    "rule_id": route.get("prefix")}
+        assessment = hop.get("route_assessment") or {}
+        if assessment.get("status") == "no_route":
+            return {"status": "blocked", "scope": "candidate_path", "blocking_point": hop["device_id"],
+                    "reason": "no matching installed route on router",
+                    "rule_id": None}
     if destination_reached and evidence_complete and all(
         evaluation.get("decision") == "allow"
         for hop in hops for evaluation in hop.get("policy_evaluations", [])

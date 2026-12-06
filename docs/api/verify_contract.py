@@ -109,7 +109,9 @@ def http_boundary_checks(envelope, trace_request, trace_result):
         assert response.status_code == 200 and response.json()['code'] == 'TRACE_RESULT_READY'
         assert len(response.json()['results']) == 2
         assert client.get('/v1/trace-sessions/docs-session/recommendations',headers=headers).json()['code'] == 'RECOMMENDATIONS_UNAVAILABLE'
-        invalid = dict(trace_request, source='192.0.2.0/24')
+        assert client.post('/v1/traces',headers=headers,json=dict(trace_request,source='192.0.2.0/24')).status_code == 200
+        assert client.post('/v1/traces',headers=headers,json=dict(trace_request,source='192.0.2.10-192.0.2.20')).status_code == 200
+        invalid = dict(trace_request, source='not-an-ip')
         assert client.post('/v1/traces',headers=headers,json=invalid).status_code == 422
         assert client.post('/v1/traces',headers=headers,json=dict(trace_request,extra=True)).status_code == 422
         scopes.remove('inventory:write')
