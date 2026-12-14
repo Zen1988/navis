@@ -52,9 +52,11 @@ def configure_test_services():
         with factory() as conn, conn.cursor() as cur:
             cur.execute("""SELECT to_regclass('navis.topology_version'),to_regclass('navis.audit_record'),
                 (SELECT column_name FROM information_schema.columns WHERE table_schema='navis'
-                 AND table_name='ingestion_submission' AND column_name='processing_error')""")
+                 AND table_name='ingestion_submission' AND column_name='processing_error'),
+                to_regclass('navis.ospf_interface_config'),to_regclass('navis.bfd_session'),
+                to_regclass('navis.routing_audit_run'),to_regclass('navis.routing_audit_finding')""")
             if any(value is None for value in cur.fetchone()):
-                raise RuntimeError("Apply Navis migrations through 021 before starting this API; use python -m navis_api.migrate plan")
+                raise RuntimeError("Apply Navis migrations through 022 before starting this API; use python -m navis_api.migrate plan")
         app.state.ingestion_processor = PostgresIngestionProcessor(factory)
         app.state.trace_processor = PostgresTraceProcessor(factory)
         app.state.trace_sessions = PostgresTraceSessions(factory)

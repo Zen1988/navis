@@ -91,7 +91,7 @@ def verify_baseline(cur, files, through):
             cur.execute("SELECT to_regclass(%s)", (relation,))
             if cur.fetchone()[0] is None:
                 raise ValueError("baseline object missing: " + relation)
-        for table, column in re.findall(r"ALTER\s+TABLE\s+([a-z_][a-z_0-9.]*)\s+ADD\s+COLUMN\s+([a-z_][a-z_0-9]*)", item["sql"], re.I):
+        for table, column in re.findall(r"ALTER\s+TABLE\s+([a-z_][a-z_0-9.]*)\s+ADD\s+COLUMN\s+(?:IF\s+NOT\s+EXISTS\s+)?([a-z_][a-z_0-9]*)", item["sql"], re.I):
             table = table.removeprefix("navis.")
             cur.execute("SELECT 1 FROM information_schema.columns WHERE table_schema='navis' AND table_name=%s AND column_name=%s", (table, column))
             if cur.fetchone() is None:

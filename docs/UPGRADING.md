@@ -5,23 +5,30 @@ backup clients. The same toolkit runs from a checkout, Docker, Podman or a
 Kubernetes maintenance Job. It does not contain a PostgreSQL server or Apache
 AGE. Keep the database server and AGE extension compatible with your deployment.
 
-This release needs migrations **001–021**. New functionality includes named
-topologies, version reuse/history/comparison, visibility gaps and lifecycle/audit
-storage, plus ingestion progress/error diagnostics in 021. Apply the database migrations before starting the new API. API startup
-fails clearly when the version/audit tables are missing.
+This release (**v0.1.3**) needs migrations **001–022**. Migration **022** adds
+routing control-plane evidence tables (`ospf_interface_config`, `bfd_session`),
+extended columns on `route`, `routing_protocol_instance`, and `routing_peer`,
+and persisted routing posture audit tables (`routing_audit_run`,
+`routing_audit_finding`). Apply the database migrations before starting the new
+API. API startup fails clearly when required tables through 022 are missing.
 
 ## Upgrade sequence
 
 1. Save the running application image tag/digest and database/AGE versions.
-2. Build the new image under a new tag; keep the previous image available.
+2. Build the new image under a new tag (`0.1.3`); keep the previous image available.
 3. Stop API writers, ingestion workers and retention jobs for the upgrade window.
 4. Verify [maintenance ownership and backup grants](DATABASE_ROLES.md), then run
    the read-only migration plan. Adopt a known legacy baseline if required.
 5. Run `apply`. The toolkit requires a backup directory, creates a custom-format
-   `pg_dump`, checks that `pg_restore` can read it, and then applies pending SQL.
-6. Restart the API with the new image. Validate health, authentication and a
-   controlled ingestion/topology/trace example before reopening normal traffic.
-7. Preview retention separately; enable an operator-scheduled retention job only
+   `pg_dump`, checks that `pg_restore` can read it, and then applies pending SQL
+   (including `022_routing_control_plane.sql`).
+6. Approve the updated `normalized_adapter.py` SHA-256 digest in
+   `navis.adapter_artifact` and ensure the runtime database role has read/write
+   privileges on the four new migration-022 tables.
+7. Restart the API with the new image. Validate health, authentication,
+   ingestion/topology/trace, and `POST /v1/routing-audits` before reopening
+   normal traffic.
+8. Preview retention separately; enable an operator-scheduled retention job only
    after reviewing its plan in your environment.
 
 No commands below are run automatically when the API image starts. Schema
@@ -35,17 +42,22 @@ For rootless Podman on Linux, use the complete
 UID mapping and container replacement. The Docker/Compose examples below are
 for Docker; replacing the word `docker` does not turn Compose into Podman.
 
-Use the tagged v0.1.1 checkout (git fetch origin --tags, then git switch --detach v0.1.1). From that repository root, on Linux with Docker:
+Use the updated checkout (or tagged `v0.1.3` release). From that repository
+root, on Linux with Docker:
 
 ```bash
-docker build --pull --build-arg NAVIS_VERSION=0.1.1 \
-  --build-arg VCS_REF="$(git rev-parse HEAD)" -t navis:0.1.1 .
+docker build --pull --build-arg NAVIS_VERSION=0.1.3 \
+  --build-arg VCS_REF="$(git rev-parse HEAD)" -t navis:0.1.3 .
 mkdir -p backups
 docker compose stop navis
 
 docker run --rm --env-file .env.maintenance --entrypoint python \
-  navis:0.1.1 -m navis_api.migrate plan
+  navis:0.1.3 -m navis_api.migrate plan
 ```
+
+The `Dockerfile` build verifies that the installed package version matches
+`NAVIS_VERSION` (`0.1.3`) and that migrations through `022` are bundled inside
+the image.
 
 `.env.maintenance` supplies `NAVIS_DATABASE_URL` for the maintenance role. The
 container must be able to reach the database; its `localhost` is not the host.
@@ -59,13 +71,13 @@ migration is applied. Use a backup client at least as new as the server;
 
 Earlier releases applied SQL files manually. The toolkit deliberately does not
 guess the last applied migration from a table name. If your deployment has
-applied 001–017, adopt **17**; if it has also applied 018, adopt **18**. Use the
+applied 001–017, adopt **17**; if it has also applied 021, adopt **21**. Use the
 actual verified baseline, not whichever number appears in this example.
 
 ```bash
 docker run --rm --user "$(id -u):$(id -g)" --env-file .env.maintenance \
   --mount type=bind,src="$PWD/backups",dst=/backups --entrypoint python \
-  navis:0.1.1 -m navis_api.migrate adopt --through 17 --backup-dir /backups
+  navis:0.1.3 -m navis_api.migrate adopt --through 21 --backup-dir /backups
 ```
 
 `adopt` checks expected tables/views/added columns and records the selected SQL
@@ -82,10 +94,10 @@ exists, `adopt` refuses to overwrite it.
 ```bash
 docker run --rm --user "$(id -u):$(id -g)" --env-file .env.maintenance \
   --mount type=bind,src="$PWD/backups",dst=/backups --entrypoint python \
-  navis:0.1.1 -m navis_api.migrate apply --backup-dir /backups
+  navis:0.1.3 -m navis_api.migrate apply --backup-dir /backups
 
 docker run --rm --env-file .env.maintenance --entrypoint python \
-  navis:0.1.1 -m navis_api.migrate plan
+  navis:0.1.3 -m navis_api.migrate plan
 ```
 
 The image's default user is UID 10001. The examples above run one-off maintenance
@@ -98,7 +110,7 @@ the Linux `--user` flag and bind a directory writable by the container:
 New-Item -ItemType Directory -Force backups | Out-Null
 docker run --rm --env-file .env.maintenance `
   --mount "type=bind,src=$((Resolve-Path backups).Path),dst=/backups" `
-  --entrypoint python navis:0.1.1 `
+  --entrypoint python navis:0.1.3 `
   -m navis_api.migrate apply --backup-dir /backups
 if ($LASTEXITCODE -ne 0) { throw 'Database upgrade failed; keep the API stopped' }
 ```
@@ -108,10 +120,45 @@ serializes upgrade tools. Re-running `apply` skips matching applied versions;
 changed checksums, a ledger gap or a newer database stop the upgrade. This is
 not a distributed application maintenance lock: stop application writers first.
 
+### Approve updated `normalized_adapter.py` digest & runtime grants (v0.1.3)
+
+Because `src/navis_api/normalized_adapter.py` was extended to validate
+`routing_protocol`, `bfd`, and extended `route` fields, approve its SHA-256
+digest in `navis.adapter_artifact` before resuming ingestion workers:
+
+```sql
+INSERT INTO navis.adapter_artifact (
+  id, product, version, artifact_name, digest_algorithm, digest, status, approved_at, approved_by
+) VALUES (
+  gen_random_uuid(),
+  'navis',
+  '1',
+  'normalized_adapter.py',
+  'sha256',
+  decode('9fa694bdd19196b5a8b7e5eaa1a53107459e1b68935e3c138d0b6f54768b225c', 'hex'),
+  'approved',
+  now(),
+  'operator'
+) ON CONFLICT DO NOTHING;
+```
+
+If your runtime API database role does not inherit automatic default privileges
+on newly created tables in schema `navis`, grant access to the four tables added
+in migration 022 (replace `navis_runtime` with your runtime login):
+
+```sql
+GRANT SELECT, INSERT, UPDATE, DELETE ON
+  navis.ospf_interface_config,
+  navis.bfd_session,
+  navis.routing_audit_run,
+  navis.routing_audit_finding
+TO navis_runtime;
+```
+
 For Compose, after a successful upgrade:
 
 ```bash
-docker tag navis:0.1.1 navis:local
+docker tag navis:0.1.3 navis:local
 docker compose up -d --no-build --force-recreate navis
 docker compose logs --tail=100 navis
 ```
@@ -130,16 +177,16 @@ tag with [Podman](PODMAN.md), then save and import that exact tag. Run the impor
 on each eligible node against the containerd instance used by kubelet:
 
 ```bash
-podman save --format docker-archive -o navis-0.1.1.tar localhost/navis:0.1.1
-sudo ctr -n k8s.io images import navis-0.1.1.tar
-sudo ctr -n k8s.io images ls | grep -F 'localhost/navis:0.1.1'
+podman save --format docker-archive -o navis-0.1.3.tar localhost/navis:0.1.3
+sudo ctr -n k8s.io images import navis-0.1.3.tar
+sudo ctr -n k8s.io images ls | grep -F 'localhost/navis:0.1.3'
 ```
 
 Run the launcher with the image reference you actually published or preloaded:
 
 ```bash
 export NAVIS_K8S_NAMESPACE=navis
-image=localhost/navis:0.1.1
+image=localhost/navis:0.1.3
 bash deploy/kubernetes/start-maintenance.sh "$image" .env.maintenance
 ```
 
@@ -168,16 +215,19 @@ migrate plan
 ```
 
 Wait for API pods and other writers to stop. For a legacy database with a
-confirmed 001–017 baseline and `baseline_required: true`, run
-`migrate adopt --through 17 --backup-dir /backups` and check `migrate plan`
+confirmed 001–021 baseline and `baseline_required: true`, run
+`migrate adopt --through 21 --backup-dir /backups` and check `migrate plan`
 again. Select the actual baseline if yours differs. For a fresh database or a
 database with a ledger, start from its plan. Run
-`migrate apply --backup-dir /backups` when migrations are pending. If `pg_dump`
-reports `ag_catalog` permission errors, use the [AGE grant script](DATABASE_ROLES.md)
-with the maintenance login, then retry after checking the plan.
+`migrate apply --backup-dir /backups` when migrations are pending (applying
+`022_routing_control_plane.sql`). If `pg_dump` reports `ag_catalog` permission
+errors, use the [AGE grant script](DATABASE_ROLES.md) with the maintenance
+login, then retry after checking the plan.
 
-After the final plan shows `pending: []`, update the API image and restore the
-replica count. The sample manifest uses `navis` as the container name:
+Approve the v0.1.3 `normalized_adapter.py` SHA-256 digest and verify runtime
+grants (SQL above), then verify `migrate plan` shows `pending: []`, update the
+API image, and restore the replica count. The sample manifest uses `navis` as
+the container name:
 
 ```bash
 kubectl set image deployment/navis -n "$NAVIS_K8S_NAMESPACE" navis="$image" &&
@@ -196,7 +246,7 @@ With the project installed in a virtual environment, PostgreSQL client tools on
 
 ```text
 python -m navis_api.migrate plan
-python -m navis_api.migrate adopt --through 17 --backup-dir backups
+python -m navis_api.migrate adopt --through 21 --backup-dir backups
 python -m navis_api.migrate apply --backup-dir backups
 ```
 
@@ -213,6 +263,9 @@ Check `/health/live` and `/health/ready`, then use an approved source/mapping. S
   `built_at` stay the same; `updated_at` and `check_count` advance.
 - Change a route/interface in a test collection. Confirm a new topology version
   appears under the same name and `/compare` reports changed tables.
+- Submit normalized `routing_protocol` and `bfd` payloads, build/refresh a
+  topology, and run `POST /v1/routing-audits` (then `GET /v1/topologies/{build_id}/routing-audit`)
+  to confirm peer-consistency and convergence findings persist cleanly.
 - Retrieve `default`, create a named server-member topology, trace without a
   UUID, and retrieve its session graph. Inspect unknown visibility gaps.
 - Preview retention. Confirm current graph versions, latest device data and

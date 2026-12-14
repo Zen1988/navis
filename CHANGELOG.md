@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.1.3] - 2026-12-14
+
+See the [release notes](docs/releases/v0.1.3.md).
+
+- Add vendor-neutral routing control-plane normalized ingestion (`routing_protocol`, `bfd`, and extended `route` fields: `protocol`, `preference`, `metric`, `installed`, `tag`, `tracking`, `protocol_attributes`) with strict zero-secret validation on `auth` blocks.
+- Add L2/L3-correlated routing posture audit engine (`src/navis_common/routing_audit.py`) detecting convergence/failure-detection asymmetry (e.g., 200 s switch vs. 2 s firewall), one-sided/missing BFD on indirect L2 links, Graceful Restart misalignment, **iBGP + OSPF protocol conflicts & AD overwrites**, mutual redistribution loops, static route shadowing, OSPF cost/MTU/parameter mismatches, and redundant border-leaf drift.
+- Add PostgreSQL migration `022_routing_control_plane.sql` (`ospf_interface_config`, `bfd_session`, `routing_audit_run`, `routing_audit_finding`, plus extended `route`, `routing_protocol_instance`, and `routing_peer` columns), worker persistence, retention registration, and startup schema verification through migration 022.
+- Add `POST /v1/routing-audits`, `GET /v1/routing-audits/{audit_id}`, and `GET /v1/topologies/{build_id}/routing-audit` API endpoints (22 total OpenAPI paths).
+- Add read-only Ansible/REST routing control-plane collectors and adapters for **Cisco ACI Border Leaf**, **Palo Alto PAN-OS**, **Cisco IOS/IOS-XE**, **Check Point Gaia Gateway**, **F5 BIG-IP (tmsh/imish)**, **Fortinet FortiGate**, and **VMware NSX-T Tier-0**.
+- Fix `migrate.py` baseline verification for `ADD COLUMN IF NOT EXISTS` statements and add build-time migration-022 assertion in `Dockerfile`.
+
 ## [0.1.2] - 2026-12-05
 
 See the [release notes](docs/releases/v0.1.2.md).
@@ -37,3 +48,4 @@ does not establish arbitrary end-to-end reachability or production readiness.
 [0.1.0]: https://github.com/Zen1988/navis/releases/tag/v0.1.0
 [0.1.1]: https://github.com/Zen1988/navis/releases/tag/v0.1.1
 [0.1.2]: https://github.com/Zen1988/navis/releases/tag/v0.1.2
+[0.1.3]: https://github.com/Zen1988/navis/releases/tag/v0.1.3

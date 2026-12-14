@@ -1,5 +1,5 @@
 FROM docker.io/library/ubuntu:26.04
-ARG NAVIS_VERSION=0.1.2
+ARG NAVIS_VERSION=0.1.3
 ARG VCS_REF=unknown
 LABEL org.opencontainers.image.title="Navis" \
     org.opencontainers.image.version="${NAVIS_VERSION}" \
@@ -20,7 +20,7 @@ COPY src ./src
 COPY web ./web
 COPY migrations ./migrations
 RUN pip install --no-cache-dir . \
-    && python -c "import os; from importlib.metadata import version; assert version('navis-common') == os.environ['NAVIS_VERSION'], 'Image and package versions must match'" \
+    && python -c "import os; from importlib.metadata import version; from navis_api.migrate import migration_files; assert version('navis-common') == os.environ['NAVIS_VERSION'], 'Image and package versions must match'; assert migration_files()[-1]['version'] == 22, 'Expected migrations through 022'" \
     && useradd --create-home --uid 10001 navis
 USER 10001
 EXPOSE 8000

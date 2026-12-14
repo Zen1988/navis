@@ -14,6 +14,12 @@ counts, attempt clocks and persisted processing errors to ingestion receipts.
 See [ingestion progress](INGESTION_PROGRESS.md); accepted envelopes and successful
 normalization are separate outcomes.
 
+Migration 022 extends `route`, `routing_protocol_instance`, and `routing_peer`
+with snapshot ownership and control-plane attributes (`installed`, `tag`,
+`local_address`, `peer_type`, `admin_state`), and adds `ospf_interface_config`,
+`bfd_session`, `routing_audit_run`, and `routing_audit_finding` for cross-device
+routing convergence and protocol-conflict audits.
+
 Status: Draft, conceptual v1. This document specifies the initial relational model; it is not a migration or a promise that every platform can be normalized yet. PostgreSQL is authoritative. Apache AGE is a rebuildable projection, and original submissions remain available for reprocessing.
 
 An initial draft SQL implementation is in [001_initial.sql](../migrations/001_initial.sql). It needs PostgreSQL integration testing and further constraints before production use. Migration 016 adds temporal identity overlap enforcement; its upgrade/database integration remains unverified. Remaining constraints include two complete link endpoints, cross-snapshot selector and zone consistency, normalization provenance for all object types, and rule-specific selector semantics need enforcement. JSON fields for flow selectors and NAT translations remain draft contracts. The migration does not implement adapter verification, graph construction, or analysis.

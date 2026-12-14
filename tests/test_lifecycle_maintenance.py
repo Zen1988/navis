@@ -101,6 +101,16 @@ class MaintenanceTests(unittest.TestCase):
         deletes=[call.args[0] for call in cur.execute.call_args_list if 'DELETE' in call.args[0]]
         self.assertEqual(deletes,['DELETE FROM navis.audit_record WHERE purge_at<=now()'])
 
+    def test_verify_baseline_handles_if_not_exists_columns(self):
+        from navis_api.migrate import verify_baseline
+        cur = Mock()
+        cur.fetchone.return_value = ('ok',)
+        verify_baseline(cur, migration_files(), 22)
+        checked_columns = [c.args[1][1] for c in cur.execute.call_args_list if 'information_schema.columns' in c.args[0]]
+        self.assertIn('installed', checked_columns)
+        self.assertIn('snapshot_id', checked_columns)
+        self.assertNotIn('IF', [col.upper() for col in checked_columns])
+
 
 if __name__ == '__main__':
     unittest.main()

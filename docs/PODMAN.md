@@ -16,12 +16,12 @@ directory.
 cd /home/zen/navis
 git status --short
 git fetch origin --tags
-git switch --detach v0.1.1
+git switch --detach v0.1.3
 git log -1 --oneline
 podman --version
 
-NAVIS_RELEASE_IMAGE=localhost/navis:0.1.1
-podman build --pull=always --build-arg NAVIS_VERSION=0.1.1 \
+NAVIS_RELEASE_IMAGE=localhost/navis:0.1.3
+podman build --pull=always --build-arg NAVIS_VERSION=0.1.3 \
   --build-arg VCS_REF="$(git rev-parse HEAD)" -t "$NAVIS_RELEASE_IMAGE" .
 podman image inspect "$NAVIS_RELEASE_IMAGE" --format '{{.Id}}'
 ```
@@ -132,7 +132,7 @@ podman run --rm --userns=keep-id --user "$(id -u):$(id -g)" \
 ```
 
 Continue only if that command succeeds. It creates and checks a custom-format
-backup before applying pending migrations through **021**, with a checksum
+backup before applying pending migrations through **022**, with a checksum
 ledger. Check the plan again:
 
 ```bash

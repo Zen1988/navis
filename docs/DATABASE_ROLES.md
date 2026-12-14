@@ -30,7 +30,7 @@ database, or database DNS host with `NAVIS_K8S_NAMESPACE`, `NAVIS_PG_CLUSTER`,
 Start the maintenance pod and run the read-only plan:
 
 ```bash
-bash deploy/kubernetes/start-maintenance.sh localhost/navis:0.1.1 .env.maintenance
+bash deploy/kubernetes/start-maintenance.sh localhost/navis:0.1.3 .env.maintenance
 ```
 
 Use a registry image the cluster can pull, or preload the local image on eligible
