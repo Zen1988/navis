@@ -33,11 +33,13 @@
       - avi_response.json.count is defined
   no_log: true
 
-- name: Save native response page
+- name: Save native response page (redacting BGP md5_secret)
   ansible.builtin.copy:
     dest: "{{ avi_output_dir }}/{{ avi_resource }}-{{ avi_page_number }}.json"
     mode: '0600'
-    content: "{{ avi_response.json | to_nice_json }}"
+    content: >-
+      {{ (avi_response.json | to_nice_json)
+         | regex_replace('"md5_secret"\\s*:\\s*"[^"]*"', '"md5_secret": "<navis-redacted>"') }}
   no_log: true
 
 - name: Advance Avi cursor

@@ -118,7 +118,9 @@ def translate_controller(metadata, collection, *, vrf_uuid):
             if ip_address(hop).version != ip_network(destination).version:
                 raise ValueError("route and next-hop address families differ")
             record = {"vrf": vrf_uuid, "destination": destination, "next_hop": hop, "interface": None,
-                "route_type": "forward", "details": {"origin": "avi_vrf_static", "native_id": native_id,
+                "route_type": "forward", "protocol": "static", "preference": 1,
+                "tracking": {"enabled": False, "kind": None, "state": None, "target": None},
+                "details": {"origin": "avi_vrf_static", "native_id": native_id,
                     "configured_interface_name": route.get("if_name"), "evidence": "configured_unverified", "native_route": deepcopy(route)}}
             routes.append(record)
             candidate["normalized"] = record

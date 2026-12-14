@@ -45,5 +45,6 @@ ansible-playbook -i localhost, submit_envelopes.yml \
 | **F5 BIG-IP (tmsh/imish)** | `f5/collect.yml` | `python examples/ansible/f5/normalize_routing.py ./f5-output --device-id <host> --partition Common --route-domain 0 --namespace <ns> --external-device-id <id>` |
 | **Fortinet FortiGate** | `fortigate/collect.py` | `python examples/ansible/fortigate/normalize.py ./fortigate.json --namespace <ns> --external-device-id <id>` |
 | **VMware NSX-T Tier-0** | `nsx/collect_tier0_routing.yml` | `python examples/ansible/nsx/normalize_tier0_routing.py ./nsx-tier0-routing-output --tier0-id <t0> --namespace <ns> --external-device-id <id>` |
+| **VMware Avi (NSX ALB)** | `avi/collect.yml` | `python examples/ansible/avi/normalize.py ./avi-output --vrf-uuid <vrf> --namespace <ns> --external-device-id <id>` |
 
 Current example CLIs use the default external object class `device`. For a CMDB class such as `NetworkNode`, set `source.object_class` on each generated ingestion envelope before submission; see the [collector identity contract](CONTRACT.md).
