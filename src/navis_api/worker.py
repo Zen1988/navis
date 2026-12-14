@@ -157,20 +157,151 @@ def _write_section(cur, snapshot, run, kind, entries, collected, completeness, p
                 )
             if kind == "route":
                 route = uuid4()
-                cur.execute(
-                    "INSERT INTO navis.route(id,snapshot_id,normalization_run_id,routing_context_id,destination,route_type,details) VALUES (%s,%s,%s,%s,%s,%s,%s)",
-                    (route, snapshot, run, contexts[vrf], entry["destination"], entry.get("route_type", "forward"), Jsonb(entry.get("details", {}))),
-                )
+                route_details = dict(entry.get("details") or {})
+                if "tracking" in entry:
+                    route_details["tracking"] = entry["tracking"]
+                if entry.get("installed") is not None or entry.get("tag") is not None:
+                    cur.execute(
+                        "INSERT INTO navis.route(id,snapshot_id,normalization_run_id,routing_context_id,destination,route_type,protocol,preference,metric,installed,tag,details) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                        (
+                            route, snapshot, run, contexts[vrf], entry["destination"], entry.get("route_type", "forward"),
+                            entry.get("protocol"), entry.get("preference"), entry.get("metric"),
+                            entry.get("installed"), entry.get("tag"), Jsonb(route_details),
+                        ),
+                    )
+                else:
+                    cur.execute(
+                        "INSERT INTO navis.route(id,snapshot_id,normalization_run_id,routing_context_id,destination,route_type,protocol,preference,metric,details) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                        (
+                            route, snapshot, run, contexts[vrf], entry["destination"], entry.get("route_type", "forward"),
+                            entry.get("protocol"), entry.get("preference"), entry.get("metric"), Jsonb(route_details),
+                        ),
+                    )
                 if entry["next_hop"] is not None or name is not None:
                     cur.execute(
                         "INSERT INTO navis.route_next_hop(id,snapshot_id,route_id,next_hop_address,interface_id) VALUES (%s,%s,%s,%s,%s)",
                         (uuid4(), snapshot, route, entry["next_hop"], interfaces.get(name)),
+                    )
+                if entry.get("protocol_attributes"):
+                    cur.execute(
+                        "INSERT INTO navis.route_protocol_attributes(route_id,attributes) VALUES (%s,%s)",
+                        (route, Jsonb(entry["protocol_attributes"])),
                     )
             else:
                 cur.execute(
                     "INSERT INTO navis.neighbor_entry(id,snapshot_id,routing_context_id,interface_id,ip_address,mac_address,state,observed_at) VALUES (%s,%s,%s,%s,%s,%s,%s,%s)",
                     (uuid4(), snapshot, contexts[vrf], interfaces[name], entry["ip"], entry["mac"], entry["state"], collected),
                 )
+        elif kind == "routing_protocol":
+            vrf = entry["vrf"]
+            if vrf not in contexts:
+                contexts[vrf] = uuid4()
+                cur.execute(
+                    "INSERT INTO navis.routing_context(id,snapshot_id,normalization_run_id,native_id,name) VALUES (%s,%s,%s,%s,%s)",
+                    (contexts[vrf], snapshot, run, vrf, vrf),
+                )
+            inst_id = uuid4()
+            inst_details = {
+                "ecmp_max_paths": entry.get("ecmp_max_paths"),
+                "admin_distances": entry.get("admin_distances"),
+                "default_timers": entry.get("default_timers"),
+                "graceful_restart": entry.get("graceful_restart"),
+                "redistribution": entry.get("redistribution") or [],
+                "extra": entry.get("details") or {},
+            }
+            cur.execute(
+                """INSERT INTO navis.routing_protocol_instance
+                   (id, snapshot_id, normalization_run_id, routing_context_id, protocol, native_id, local_asn, router_id, details)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                (
+                    inst_id, snapshot, run, contexts[vrf], entry["protocol"],
+                    entry.get("instance_id"), entry.get("local_asn"), entry.get("router_id"),
+                    Jsonb(inst_details),
+                ),
+            )
+            for peer in entry.get("peers") or []:
+                p_iface = peer.get("interface")
+                if p_iface is not None and p_iface not in interfaces:
+                    interfaces[p_iface] = uuid4()
+                    cur.execute(
+                        "INSERT INTO navis.interface(id,snapshot_id,normalization_run_id,native_id,name,kind) VALUES (%s,%s,%s,%s,%s,'unknown')",
+                        (interfaces[p_iface], snapshot, run, p_iface, p_iface),
+                    )
+                peer_details = {
+                    "route_reflector_client": peer.get("route_reflector_client"),
+                    "timers": peer.get("timers"),
+                    "graceful_restart": peer.get("graceful_restart"),
+                    "bfd": peer.get("bfd"),
+                    "auth": peer.get("auth"),
+                    "prefix_limits": peer.get("prefix_limits"),
+                    "policy_refs": peer.get("policy_refs"),
+                    "extra": peer.get("details") or {},
+                }
+                cur.execute(
+                    """INSERT INTO navis.routing_peer
+                       (id, snapshot_id, routing_protocol_instance_id, interface_id, local_address,
+                        peer_address, remote_asn, peer_type, admin_state, state, details)
+                       VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                    (
+                        uuid4(), snapshot, inst_id, interfaces.get(p_iface), peer.get("local_address"),
+                        peer["peer_address"], peer.get("remote_asn"), peer.get("peer_type"),
+                        peer.get("admin_state"), peer.get("session_state"), Jsonb(peer_details),
+                    ),
+                )
+            for oif in entry.get("ospf_interfaces") or []:
+                o_name = oif["interface"]
+                if o_name not in interfaces:
+                    interfaces[o_name] = uuid4()
+                    cur.execute(
+                        "INSERT INTO navis.interface(id,snapshot_id,normalization_run_id,native_id,name,kind) VALUES (%s,%s,%s,%s,%s,'unknown')",
+                        (interfaces[o_name], snapshot, run, o_name, o_name),
+                    )
+                oif_details = {"auth": oif.get("auth"), "extra": oif.get("details") or {}}
+                cur.execute(
+                    """INSERT INTO navis.ospf_interface_config
+                       (id, snapshot_id, routing_protocol_instance_id, interface_id, area, cost,
+                        hello_sec, dead_sec, network_type, passive, mtu_ignore, bfd_enabled, details)
+                       VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                    (
+                        uuid4(), snapshot, inst_id, interfaces[o_name], oif.get("area"), oif.get("cost"),
+                        oif.get("hello_sec"), oif.get("dead_sec"), oif.get("network_type"),
+                        oif.get("passive"), oif.get("mtu_ignore"), oif.get("bfd_enabled"),
+                        Jsonb(oif_details),
+                    ),
+                )
+        elif kind == "bfd":
+            vrf = entry["vrf"]
+            if vrf not in contexts:
+                contexts[vrf] = uuid4()
+                cur.execute(
+                    "INSERT INTO navis.routing_context(id,snapshot_id,normalization_run_id,native_id,name) VALUES (%s,%s,%s,%s,%s)",
+                    (contexts[vrf], snapshot, run, vrf, vrf),
+                )
+            b_iface = entry.get("interface")
+            if b_iface is not None and b_iface not in interfaces:
+                interfaces[b_iface] = uuid4()
+                cur.execute(
+                    "INSERT INTO navis.interface(id,snapshot_id,normalization_run_id,native_id,name,kind) VALUES (%s,%s,%s,%s,%s,'unknown')",
+                    (interfaces[b_iface], snapshot, run, b_iface, b_iface),
+                )
+            cur.execute(
+                """INSERT INTO navis.bfd_session
+                   (id, snapshot_id, normalization_run_id, routing_context_id, interface_id,
+                    local_address, peer_address, session_state, configured_min_tx_ms, configured_min_rx_ms,
+                    configured_multiplier, negotiated_tx_ms, negotiated_rx_ms, negotiated_multiplier,
+                    effective_detect_ms, echo_mode, c_bit_independent, clients, details)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                (
+                    uuid4(), snapshot, run, contexts[vrf], interfaces.get(b_iface),
+                    entry.get("local_address"), entry["peer_address"], entry.get("session_state"),
+                    entry.get("configured_min_tx_ms"), entry.get("configured_min_rx_ms"),
+                    entry.get("configured_multiplier"), entry.get("negotiated_tx_ms"),
+                    entry.get("negotiated_rx_ms"), entry.get("negotiated_multiplier"),
+                    entry.get("effective_detect_ms"), entry.get("echo_mode"),
+                    entry.get("c_bit_independent"), entry.get("clients"),
+                    Jsonb(entry.get("details") or {}),
+                ),
+            )
         else:
             point, rule_set = entry["enforcement_point"], entry["rule_set"]
             if point not in points:
@@ -380,7 +511,7 @@ def _process_submission(connection_factory, submission_id):
                     sections[sec_kind] = normalized_adapter.normalize(sec_kind, sec_payload)
                     payload_meta[sec_kind] = sec_payload
                 supported = bool(sections)
-            elif kind in ("mac", "route", "policy", "interface", "neighbor", "nat", "security_zone"):
+            elif kind in ("mac", "route", "policy", "interface", "neighbor", "nat", "security_zone", "routing_protocol", "bfd"):
                 sections[kind] = normalized_adapter.normalize(kind, payload)
                 payload_meta[kind] = payload
                 supported = True
@@ -400,8 +531,8 @@ def _process_submission(connection_factory, submission_id):
                     (run, snapshot, adapter, version),
                 )
                 interfaces, contexts, points, rulesets = {}, {}, {}, {}
-                # Write interfaces first so zones/routes/policies in the same bundle share interface IDs.
-                ordered_kinds = [k for k in ("interface", "security_zone", "route", "neighbor", "mac", "policy", "nat") if k in sections]
+                # Write interfaces first so zones/routes/policies/protocols in the same bundle share interface IDs.
+                ordered_kinds = [k for k in ("interface", "security_zone", "route", "routing_protocol", "bfd", "neighbor", "mac", "policy", "nat") if k in sections]
                 for sec_kind in ordered_kinds:
                     sec_entries = sections[sec_kind]
                     _write_section(

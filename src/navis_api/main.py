@@ -14,6 +14,7 @@ from .ingestion import Ingestion, UnavailableProcessor
 from .trace import TraceRequest, UnavailableTraceProcessor
 from .nauth import issue_token
 from .topology import TopologyRequest
+from .routing_audit_service import RoutingAuditRequest, UnavailableRoutingAuditService
 
 app = FastAPI(title="Navis API", version=VERSION)
 app.state.token_verifier = DenyAllVerifier()
@@ -23,6 +24,7 @@ app.state.trace_processor = UnavailableTraceProcessor()
 app.state.trace_sessions = None
 app.state.registration = None
 app.state.topology_service = None
+app.state.routing_audits = UnavailableRoutingAuditService()
 app.state.runtime_id = str(uuid4())
 bearer = HTTPBearer(auto_error=False)
 
@@ -45,6 +47,7 @@ def configure_test_services():
         from .trace_postgres import PostgresTraceProcessor
         from .trace_session import PostgresTraceSessions
         from .graph_response import get_graph
+        from .routing_audit_service import PostgresRoutingAuditService
         factory = lambda: psycopg.connect(dsn)
         with factory() as conn, conn.cursor() as cur:
             cur.execute("""SELECT to_regclass('navis.topology_version'),to_regclass('navis.audit_record'),
@@ -58,6 +61,7 @@ def configure_test_services():
         app.state.graph_reader = partial(get_graph, factory)
         from .topology import TopologyService
         app.state.topology_service = TopologyService(factory)
+        app.state.routing_audits = PostgresRoutingAuditService(factory)
         if registered:
             from .registration import Registration
             service = Registration(factory)
@@ -440,3 +444,55 @@ def trace_recommendations(caller_session_id: str, request: Request,
         raise HTTPException(status_code=403, detail="Session access denied")
     except LookupError:
         raise HTTPException(status_code=404, detail="Session not found or expired")
+
+
+@app.post("/v1/routing-audits", status_code=201)
+def run_routing_audit(audit_request: RoutingAuditRequest, request: Request,
+                      principal: Principal = Depends(require_scope("analysis:run"))):
+    try:
+        return request.app.state.routing_audits.run(audit_request, principal)
+    except NotImplementedError as error:
+        raise HTTPException(status_code=503, detail=str(error))
+    except PermissionError:
+        raise HTTPException(status_code=403, detail="Build or source access denied")
+    except LookupError as error:
+        raise HTTPException(status_code=404, detail=str(error))
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error))
+
+
+@app.get("/v1/routing-audits/{audit_id}")
+def get_routing_audit(audit_id: str, request: Request,
+                      principal: Principal = Depends(require_scope("analysis:read"))):
+    from uuid import UUID
+    try:
+        parsed = UUID(audit_id)
+    except ValueError:
+        raise HTTPException(status_code=422, detail="Invalid audit ID")
+    try:
+        return request.app.state.routing_audits.get(parsed, principal)
+    except NotImplementedError as error:
+        raise HTTPException(status_code=503, detail=str(error))
+    except PermissionError:
+        raise HTTPException(status_code=403, detail="Audit access denied")
+    except LookupError as error:
+        raise HTTPException(status_code=404, detail=str(error))
+
+
+@app.get("/v1/topologies/{build_id}/routing-audit")
+def get_topology_routing_audit(build_id: str, request: Request,
+                               principal: Principal = Depends(require_scope("analysis:read"))):
+    from uuid import UUID
+    try:
+        parsed = UUID(build_id)
+    except ValueError:
+        raise HTTPException(status_code=422, detail="Invalid graph build ID")
+    try:
+        return request.app.state.routing_audits.latest_for_build(parsed, principal)
+    except NotImplementedError as error:
+        raise HTTPException(status_code=503, detail=str(error))
+    except PermissionError:
+        raise HTTPException(status_code=403, detail="Audit access denied")
+    except LookupError as error:
+        raise HTTPException(status_code=404, detail=str(error))
+

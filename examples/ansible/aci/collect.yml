@@ -54,6 +54,31 @@
       - uribv4Nexthop
       - uribv6Route
       - uribv6Nexthop
+      # Routing control-plane config & operational state (BGP/iBGP, OSPF, BFD, static).
+      - bgpExtP
+      - bgpPeerP
+      - bgpAsP
+      - bgpLocalAsnP
+      - bgpCtxPol
+      - bgpPeerPfxPol
+      - bgpInst
+      - bgpDom
+      - bgpPeer
+      - bgpPeerEntry
+      - ospfExtP
+      - ospfIfP
+      - ospfIfPol
+      - ospfCtxPol
+      - ospfInst
+      - ospfDom
+      - ospfIf
+      - ospfAdjEp
+      - bfdIfP
+      - bfdIfPol
+      - bfdInst
+      - bfdSess
+      - ipRouteP
+      - ipNexthopP
       - lldpAdjEp
       - cdpAdjEp
   tasks:

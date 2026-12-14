@@ -134,7 +134,7 @@ def main():
         else:
             assert len(TraceRequest.model_validate(value).flows()) == 2
     schema = app.openapi()
-    assert len(schema['paths']) == 19
+    assert len(schema['paths']) == 22
     trace_result = unresolved_trace(values['trace.json'])
     responses = {
         'ingestion-accepted.json': dict(ingestion_id=RECEIPT,status='pending_identity',collection_run_id=None,input_items=1),
@@ -149,7 +149,7 @@ def main():
         else:
             assert json.loads(path.read_text(encoding='utf-8')) == value, 'stale artifact: ' + str(path)
     http_boundary_checks(values['ingestion-interface.json'],values['trace.json'],trace_result)
-    print('Validated 9 requests, 3 response fixtures, 19 API paths, OpenAPI and mocked HTTP/trace checks.')
+    print('Validated 9 requests, 3 response fixtures, 22 API paths, OpenAPI and mocked HTTP/trace checks.')
 
 
 if __name__ == '__main__':

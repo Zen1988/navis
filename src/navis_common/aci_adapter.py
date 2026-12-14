@@ -25,6 +25,18 @@ CLASS_GROUPS = {
     "l3extRsNodeL3OutAtt": "relationship", "l3extRsPathL3OutAtt": "relationship",
     "uribv4Route": "route", "uribv4Nexthop": "route_next_hop",
     "uribv6Route": "route", "uribv6Nexthop": "route_next_hop",
+    "bgpExtP": "routing_protocol", "bgpPeerP": "routing_peer_config",
+    "bgpAsP": "routing_peer_asn", "bgpLocalAsnP": "routing_local_asn",
+    "bgpCtxPol": "routing_policy", "bgpPeerPfxPol": "routing_policy",
+    "bgpInst": "routing_protocol", "bgpDom": "routing_protocol",
+    "bgpPeer": "routing_peer", "bgpPeerEntry": "routing_peer_state",
+    "ospfExtP": "routing_protocol", "ospfIfP": "ospf_interface_config",
+    "ospfIfPol": "routing_policy", "ospfCtxPol": "routing_policy",
+    "ospfInst": "routing_protocol", "ospfDom": "routing_protocol",
+    "ospfIf": "ospf_interface_state", "ospfAdjEp": "routing_peer_state",
+    "bfdIfP": "bfd_config", "bfdIfPol": "bfd_policy",
+    "bfdInst": "bfd_instance", "bfdSess": "bfd_session",
+    "ipRouteP": "static_route", "ipNexthopP": "static_route_nexthop",
     "lldpAdjEp": "adjacency", "cdpAdjEp": "adjacency",
 }
 

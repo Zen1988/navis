@@ -52,7 +52,7 @@ class MaintenanceTests(unittest.TestCase):
 
     def test_migrations_are_ordered_and_toolkit_owns_transaction(self):
         files = migration_files()
-        self.assertEqual(files[-1]['version'], 21)
+        self.assertEqual(files[-1]['version'], 22)
         for item in files:
             body = transaction_body(item['sql'])
             self.assertNotIn('\nBEGIN;', '\n'+body)
@@ -74,7 +74,7 @@ class MaintenanceTests(unittest.TestCase):
         cur = Mock()
         cur.fetchone.return_value = (None, None)
         result = plan(cur, migration_files())
-        self.assertEqual(len(result['pending']), 21)
+        self.assertEqual(len(result['pending']), 22)
         self.assertFalse(any('CREATE ' in c.args[0] or 'INSERT ' in c.args[0] for c in cur.execute.call_args_list))
 
     def test_missing_migration_files_do_not_silently_initialize_an_empty_ledger(self):

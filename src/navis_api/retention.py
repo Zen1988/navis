@@ -29,7 +29,8 @@ DEPENDENTS = {'trace_recommendation_draft', 'topology_build', 'graph_build_snaps
               'enforcement_point', 'security_zone', 'security_zone_member', 'address_object', 'address_group_member',
               'service_object', 'service_group_member', 'policy_rule_set', 'policy_rule', 'policy_selector',
               'policy_schedule', 'policy_applicability', 'nat_rule_set', 'nat_rule', 'nat_selector',
-              'nat_translation', 'nat_session_evidence'}
+              'nat_translation', 'nat_session_evidence', 'routing_protocol_instance', 'routing_peer',
+              'ospf_interface_config', 'bfd_session', 'routing_audit_run', 'routing_audit_finding'}
 
 
 def dependency_order(edges, root):

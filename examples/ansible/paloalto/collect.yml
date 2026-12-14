@@ -23,6 +23,18 @@
         form: {type: config, action: get, xpath: '/config/predefined/application'}
       - name: routes
         form: {type: op, cmd: '<show><routing><route></route></routing></show>'}
+      - name: fib
+        form: {type: op, cmd: '<show><routing><fib></fib></routing></show>'}
+      - name: bgp-peer
+        form: {type: op, cmd: '<show><routing><protocol><bgp><peer></peer></bgp></protocol></routing></show>'}
+      - name: bgp-loc-rib
+        form: {type: op, cmd: '<show><routing><protocol><bgp><loc-rib></loc-rib></bgp></protocol></routing></show>'}
+      - name: ospf-neighbor
+        form: {type: op, cmd: '<show><routing><protocol><ospf><neighbor></neighbor></ospf></protocol></routing></show>'}
+      - name: ospf-interface
+        form: {type: op, cmd: '<show><routing><protocol><ospf><interface></interface></ospf></protocol></routing></show>'}
+      - name: bfd-session
+        form: {type: op, cmd: '<show><routing><bfd><session></session></bfd></routing></show>'}
       - name: system-info
         form: {type: op, cmd: '<show><system><info></info></system></show>'}
       - name: security-rulebase
