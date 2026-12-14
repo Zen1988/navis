@@ -82,6 +82,7 @@ def translate_management(metadata, collection, *, partition, route_domain):
             if gateway_domain != domain or ip_address(gateway).version != ip_network(prefix).version or obj.get('pool') or obj.get('blackhole') == 'enabled':
                 raise ValueError('unsupported gateway pool/discard/domain route')
             routes.append(dict(vrf=vrf, destination=prefix, next_hop=gateway, interface=None, route_type='forward',
+                protocol='static', preference=1, tracking=dict(enabled=False, kind=None, state=None, target=None),
                 details=dict(origin='f5_configured_route', native_id=path, evidence='configured_unverified', native=deepcopy(obj))))
         except (ValueError, TypeError, KeyError) as error:
             findings.append(dict(object=path, reason=str(error)))

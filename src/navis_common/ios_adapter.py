@@ -186,6 +186,10 @@ def parse_interfaces(text):
                     if len(fields) != 1 or '/' not in fields[0]:
                         raise ValueError('EUI64/link-local/dynamic IPv6 address unresolved')
                     current['addresses'].append(str(ip_interface(fields[0])))
+                elif re.fullmatch(r'(?:ip )?mtu \d+', line):
+                    mtu_val = int(line.split()[-1])
+                    if mtu_val > 0 and (line.startswith('ip mtu ') or 'ip_mtu' not in current['config']):
+                        current['config']['ip_mtu'] = mtu_val
                 elif re.search(r'\b(policy route-map|inspect|zone-member|service-policy|switchport|ip unnumbered)\b', line):
                     current['config']['unresolved'].append('feature requires additional forwarding/enforcement evidence: ' + line)
             except (ValueError, IndexError) as error:
@@ -193,6 +197,35 @@ def parse_interfaces(text):
         else:
             current = None
     return list(blocks.values())
+
+
+def _ios_rib_protocol(code_text, admin_dist=None):
+    code = (code_text or '').strip()
+    if code.startswith('C'):
+        return 'connected'
+    if code.startswith('S'):
+        return 'static'
+    if code.startswith('B'):
+        if admin_dist == 200:
+            return 'ibgp'
+        if admin_dist == 20:
+            return 'ebgp'
+        return 'bgp'
+    if code.startswith('O'):
+        if 'E2' in code:
+            return 'ospf_ext2'
+        if 'E1' in code:
+            return 'ospf_ext1'
+        if 'IA' in code:
+            return 'ospf_inter'
+        return 'ospf'
+    if code.startswith('D'):
+        return 'eigrp'
+    if code.startswith('i'):
+        return 'isis'
+    if code.startswith('R'):
+        return 'rip'
+    return 'unknown'
 
 
 def static_routes(text):
@@ -236,6 +269,7 @@ def static_routes(text):
             if hop and ip_address(hop).version != family:
                 raise ValueError('next-hop family mismatch')
             route = dict(vrf=vrf, destination=str(prefix), next_hop=hop, interface=interface, route_type='forward',
+                protocol='static', preference=distance, tracking=dict(enabled=False, kind=None, state=None, target=None),
                 details=dict(origin='ios_configured_static', native=line, administrative_distance=distance, evidence='configured_unverified'))
             if interface == 'Null0':
                 route.update(interface=None, next_hop=None, route_type='discard')
@@ -314,9 +348,13 @@ def rib_routes(text, interfaces, family=4, default_vrf='default'):
             route_type = 'connected' if direct else 'forward'
             if iface == 'Null0':
                 route_type, iface, hop = 'discard', None, None
+            ad_val = int(distance[1]) if distance else None
+            metric_val = int(distance[2]) if distance else None
+            proto = _ios_rib_protocol(current['code'], ad_val)
             route = dict(vrf=vrf, destination=current['destination'], next_hop=hop, interface=iface, route_type=route_type,
+                protocol=proto, preference=ad_val, metric=metric_val, installed=True,
                 details=dict(origin='ios_active_rib', code=current['code'], native=raw, evidence='rib_unverified_fib',
-                    administrative_distance=int(distance[1]) if distance else None, metric=int(distance[2]) if distance else None))
+                    administrative_distance=ad_val, metric=metric_val))
             routes.append(route)
             candidate['normalized'] = route
         except (ValueError, TypeError) as error:
@@ -349,7 +387,7 @@ def translate_export(export):
         seen = set()
         routes = []
         for route in rib:
-            key = (route['vrf'], route['destination'], route['next_hop'], route['interface'], route['route_type'])
+            key = (route['vrf'], route['destination'], route['next_hop'], route['interface'], route['route_type'], route.get('protocol'))
             if key not in seen:
                 routes.append(route)
                 seen.add(key)

@@ -13,6 +13,9 @@
       - show running-config | include ^ip route|^ipv6 route
       - show running-config | include ^ip nat
       - show running-config | section ^vrf definition|^ip vrf
+      - show running-config | section ^router bgp
+      - show running-config | section ^router ospf
+      - show running-config | section ^bfd
       - show version
       - show interfaces
       - show ip interface
@@ -22,6 +25,12 @@
       - show ip route vrf *
       - show ipv6 route
       - show ipv6 route vrf all
+      - show ip bgp all summary
+      - show ip bgp all neighbors
+      - show ip ospf
+      - show ip ospf interface
+      - show ip ospf neighbor detail
+      - show bfd neighbors details
       - show ip access-lists
       - show ipv6 access-list
       - show ip policy

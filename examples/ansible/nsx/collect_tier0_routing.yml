@@ -1,0 +1,121 @@
+---
+- name: Collect VMware NSX-T Tier-0 routing control-plane evidence (read-only)
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    nsx_output_dir: ./nsx-tier0-routing-output
+    nsx_tier0_ids: []
+  tasks:
+    - name: Validate NSX Policy API inputs
+      ansible.builtin.assert:
+        that:
+          - nsx_base_url is defined
+          - nsx_base_url is match('^https://[^/]+/?$')
+          - nsx_username is defined
+          - nsx_password is defined
+          - nsx_manager_id is defined
+        quiet: true
+      no_log: true
+
+    - name: Create protected output directory
+      ansible.builtin.file:
+        path: "{{ nsx_output_dir }}"
+        state: directory
+        mode: '0700'
+
+    - name: Read Tier-0 gateways and BFD profiles
+      ansible.builtin.uri:
+        url: "{{ nsx_base_url | regex_replace('/+$', '') }}{{ item.path }}"
+        method: GET
+        url_username: "{{ nsx_username }}"
+        url_password: "{{ nsx_password }}"
+        force_basic_auth: true
+        validate_certs: true
+        return_content: true
+        status_code: 200
+      loop:
+        - {name: tier-0s, path: '/policy/api/v1/infra/tier-0s'}
+        - {name: bfd-profiles, path: '/policy/api/v1/infra/bfd-profiles'}
+      register: nsx_top_results
+      no_log: true
+
+    - name: Save top-level Tier-0 and BFD profile responses
+      ansible.builtin.copy:
+        dest: "{{ nsx_output_dir }}/{{ item.item.name }}.json"
+        mode: '0600'
+        content: "{{ item.json | to_nice_json }}"
+      loop: "{{ nsx_top_results.results }}"
+      no_log: true
+
+    - name: Resolve Tier-0 IDs to collect
+      ansible.builtin.set_fact:
+        nsx_target_tier0s: >-
+          {{ nsx_tier0_ids if (nsx_tier0_ids | length > 0)
+             else (nsx_top_results.results[0].json.results | default([]) | map(attribute='id') | list) }}
+      no_log: true
+
+    - name: Collect per-Tier-0 static routes and locale-services
+      ansible.builtin.uri:
+        url: "{{ nsx_base_url | regex_replace('/+$', '') }}/policy/api/v1/infra/tier-0s/{{ item.0 | urlencode }}/{{ item.1 }}"
+        method: GET
+        url_username: "{{ nsx_username }}"
+        url_password: "{{ nsx_password }}"
+        force_basic_auth: true
+        validate_certs: true
+        return_content: true
+        status_code: [200, 404]
+      loop: "{{ nsx_target_tier0s | product(['static-routes', 'locale-services']) | list }}"
+      register: nsx_t0_sub
+      no_log: true
+
+    - name: Save per-Tier-0 static routes and locale-services
+      ansible.builtin.copy:
+        dest: "{{ nsx_output_dir }}/tier0-{{ item.item.0 }}-{{ item.item.1 }}.json"
+        mode: '0600'
+        content: "{{ (item.json | default({})) | to_nice_json }}"
+      loop: "{{ nsx_t0_sub.results }}"
+      no_log: true
+
+    - name: Build (tier0_id, locale_service_id) pairs
+      ansible.builtin.set_fact:
+        nsx_t0_ls_pairs: >-
+          {{ (nsx_t0_ls_pairs | default([])) + (
+              [item.item.0] | product(item.json.results | default([]) | map(attribute='id') | list) | list
+          ) }}
+      loop: "{{ nsx_t0_sub.results | selectattr('item.1', 'equalto', 'locale-services') | list }}"
+      no_log: true
+
+    - name: Collect Tier-0 locale-service interfaces, BGP, OSPF, and routing table
+      ansible.builtin.uri:
+        url: "{{ nsx_base_url | regex_replace('/+$', '') }}/policy/api/v1/infra/tier-0s/{{ item.0.0 | urlencode }}/locale-services/{{ item.0.1 | urlencode }}/{{ item.1 }}"
+        method: GET
+        url_username: "{{ nsx_username }}"
+        url_password: "{{ nsx_password }}"
+        force_basic_auth: true
+        validate_certs: true
+        return_content: true
+        status_code: [200, 404]
+      loop: >-
+        {{ (nsx_t0_ls_pairs | default([]))
+           | product(['interfaces', 'bgp', 'bgp/neighbors', 'bgp/neighbors/status', 'ospf', 'ospf/areas', 'ospf/interfaces', 'routing-table'])
+           | list }}
+      register: nsx_ls_results
+      no_log: true
+
+    - name: Save locale-service routing evidence (redacting BGP passwords)
+      ansible.builtin.copy:
+        dest: "{{ nsx_output_dir }}/tier0-{{ item.item.0.0 }}-ls-{{ item.item.0.1 }}-{{ item.item.1 | replace('/', '_') }}.json"
+        mode: '0600'
+        content: >-
+          {{ (item.content | default('{}'))
+             | regex_replace('"password"\\s*:\\s*"[^"]*"', '"password": "<navis-redacted>"') }}
+      loop: "{{ nsx_ls_results.results }}"
+      no_log: true
+
+    - name: Write collection metadata
+      ansible.builtin.copy:
+        dest: "{{ nsx_output_dir }}/metadata.json"
+        mode: '0600'
+        content: "{{ {'manager_id': nsx_manager_id, 'collected_at': now(utc=true, fmt='%Y-%m-%dT%H:%M:%SZ'), 'tier0_ids': nsx_target_tier0s, 'coverage': 'partial', 'reason': 'Tier-0 Policy API routing config and operational status; verify edge transport node realization'} | to_nice_json }}"
+        mode: '0600'

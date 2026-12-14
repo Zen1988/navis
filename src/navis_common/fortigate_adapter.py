@@ -14,7 +14,9 @@ ENDPOINTS = (
     'cmdb/firewall.service/custom', 'cmdb/firewall.service/group',
     'cmdb/firewall/policy', 'cmdb/firewall/vip', 'cmdb/firewall/vipgrp', 'cmdb/firewall/ippool',
     'cmdb/firewall/central-snat-map', 'cmdb/router/static', 'cmdb/router/static6',
-    'monitor/router/ipv4', 'monitor/router/ipv6')
+    'cmdb/router/bgp', 'cmdb/router/ospf', 'cmdb/router/bfd',
+    'monitor/router/ipv4', 'monitor/router/ipv6',
+    'monitor/router/bgp/neighbors', 'monitor/router/ospf/neighbors', 'monitor/router/bfd/sessions')
 REQUIRED = ('cmdb/system/interface', 'cmdb/system/zone', 'cmdb/firewall/address', 'cmdb/firewall/addrgrp',
             'cmdb/firewall.service/custom', 'cmdb/firewall.service/group', 'cmdb/firewall/policy',
             'cmdb/firewall/vip', 'cmdb/router/static')
@@ -370,11 +372,15 @@ def translate_interfaces(entries, vdom):
             unresolved.append('address: ' + str(error))
         kind = item.get('type', 'physical')
         vlan = item.get('vlanid')
+        cfg_meta = dict(origin='fortigate_configured_interface', native_type=kind,
+            admin_status=item.get('status'), role=item.get('role'), unresolved=unresolved)
+        mtu_val = item.get('mtu')
+        if isinstance(mtu_val, int) and not isinstance(mtu_val, bool) and mtu_val > 0:
+            cfg_meta['ip_mtu'] = mtu_val
         interfaces.append(dict(name=item['name'], native_id=item['name'], kind='physical' if kind == 'physical' else 'virtual',
             parent=item.get('interface') or None, vrf=str(item.get('vrf', 0)),
             operational_state=None, vlans=[vlan] if isinstance(vlan, int) and 1 <= vlan <= 4094 else [],
-            addresses=addresses, config=dict(origin='fortigate_configured_interface', native_type=kind,
-                admin_status=item.get('status'), role=item.get('role'), unresolved=unresolved)))
+            addresses=addresses, config=cfg_meta))
         findings.extend(dict(interface=item['name'], reason=r) for r in unresolved)
     for interface in interfaces:
         if interface['parent'] is None:
@@ -423,6 +429,29 @@ def _route_context(item, interfaces):
     raise ValueError('route VRF unresolved')
 
 
+def _fgt_route_protocol(native_type, distance=None):
+    kind = (native_type or '').strip().lower()
+    if kind in ('connect', 'connected'):
+        return 'connected'
+    if kind == 'static':
+        return 'static'
+    if kind == 'bgp':
+        if distance == 200:
+            return 'ibgp'
+        if distance == 20:
+            return 'ebgp'
+        return 'bgp'
+    if kind == 'ibgp':
+        return 'ibgp'
+    if kind == 'ebgp':
+        return 'ebgp'
+    if kind.startswith('ospf'):
+        return 'ospf_ext2' if 'e2' in kind else 'ospf_ext1' if 'e1' in kind else 'ospf'
+    if kind in ('isis', 'rip'):
+        return kind
+    return 'unknown'
+
+
 def static_routes(entries, family, interfaces):
     routes, candidates = [], []
     names = {i['name'] for i in interfaces}
@@ -440,10 +469,14 @@ def static_routes(entries, family, interfaces):
                 raise ValueError('dynamic gateway unresolved')
             prefix = _v4_subnet(item.get('dst', '0.0.0.0 0.0.0.0')) if family == 4 else ip_network(item.get('dst', '::/0'), strict=False)
             vrf = _route_context(item, interfaces)
-            details = dict(origin='fortigate_configured_static', seq_num=item.get('seq-num'), administrative_distance=item.get('distance', 10),
+            dist = item.get('distance', 10)
+            bfd_track = item.get('bfd') == 'enable'
+            tracking = dict(enabled=bfd_track, kind='bfd' if bfd_track else None, state='unknown' if bfd_track else None, target=None)
+            details = dict(origin='fortigate_configured_static', seq_num=item.get('seq-num'), administrative_distance=dist,
                 priority=item.get('priority'), weight=item.get('weight'), evidence='configured_unverified')
             if item.get('blackhole') == 'enable':
-                route = dict(vrf=vrf, destination=str(prefix), next_hop=None, interface=None, route_type='discard', details=details)
+                route = dict(vrf=vrf, destination=str(prefix), next_hop=None, interface=None, route_type='discard',
+                    protocol='static', preference=dist if isinstance(dist, int) and dist >= 0 else None, tracking=tracking, details=details)
             else:
                 device = item.get('device')
                 if device not in names:
@@ -452,7 +485,8 @@ def static_routes(entries, family, interfaces):
                 if gateway.version != family:
                     raise ValueError('gateway family mismatch')
                 route = dict(vrf=vrf, destination=str(prefix), next_hop=None if gateway.is_unspecified else str(gateway),
-                    interface=device, route_type='forward', details=details)
+                    interface=device, route_type='forward', protocol='static',
+                    preference=dist if isinstance(dist, int) and dist >= 0 else None, tracking=tracking, details=details)
             candidate['normalized'] = route
             routes.append(route)
         except (ValueError, TypeError) as error:
@@ -473,17 +507,26 @@ def active_routes(entries, family, interfaces):
                 raise ValueError('route family mismatch')
             interface = item.get('interface')
             gateway = ip_address(item.get('gateway') or ('0.0.0.0' if family == 4 else '::'))
-            details = dict(origin='fortigate_routing_monitor', native_type=item.get('type'), administrative_distance=item.get('distance'),
-                metric=item.get('metric'), priority=item.get('priority'), evidence='rib_unverified_fib')
+            dist = item.get('distance')
+            metric = item.get('metric')
+            proto = _fgt_route_protocol(item.get('type'), dist)
+            installed = item.get('installed') if isinstance(item.get('installed'), bool) else True
+            details = dict(origin='fortigate_routing_monitor', native_type=item.get('type'), administrative_distance=dist,
+                metric=metric, priority=item.get('priority'), evidence='rib_unverified_fib')
             vrf = str(item.get('vrf', 0))
+            extra = dict(protocol=proto, installed=installed)
+            if isinstance(dist, int) and not isinstance(dist, bool) and dist >= 0:
+                extra['preference'] = dist
+            if isinstance(metric, int) and not isinstance(metric, bool) and metric >= 0:
+                extra['metric'] = metric
             if interface in ('Null', 'blackhole'):
-                route = dict(vrf=vrf, destination=str(prefix), next_hop=None, interface=None, route_type='discard', details=details)
+                route = dict(vrf=vrf, destination=str(prefix), next_hop=None, interface=None, route_type='discard', details=details, **extra)
             else:
                 if interface not in names:
                     raise ValueError('route interface not collected in VDOM: ' + str(interface))
                 connected = item.get('type') == 'connect'
                 route = dict(vrf=vrf, destination=str(prefix), next_hop=None if gateway.is_unspecified else str(gateway),
-                    interface=interface, route_type='connected' if connected else 'forward', details=details)
+                    interface=interface, route_type='connected' if connected else 'forward', details=details, **extra)
                 if connected:
                     route['next_hop'] = None
             candidate['normalized'] = route
@@ -530,7 +573,7 @@ def translate_export(export):
         # Never fill gaps in an active table with configured candidates.
         seen, routes = set(), []
         for route in rib:
-            key = (route['vrf'], route['destination'], route['next_hop'], route['interface'], route['route_type'])
+            key = (route['vrf'], route['destination'], route['next_hop'], route['interface'], route['route_type'], route.get('protocol'))
             if key not in seen:
                 routes.append(route)
                 seen.add(key)

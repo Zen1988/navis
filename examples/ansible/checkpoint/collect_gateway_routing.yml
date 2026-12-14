@@ -1,0 +1,73 @@
+---
+- name: Collect Check Point Gaia gateway routing control-plane evidence (read-only)
+  hosts: checkpoint_gateways
+  gather_facts: false
+  vars:
+    navis_checkpoint_output_dir: ./checkpoint-gateway-output
+    navis_gaia_commands:
+      - show configuration interface
+      - show configuration static-route
+      - show configuration bgp
+      - show configuration ospf
+      - show configuration bfd
+      - show configuration route-redistribution
+      - show configuration routemap
+      - show interfaces all
+      - show route all
+      - show bgp summary
+      - show bgp peers detailed
+      - show ospf interfaces detailed
+      - show ospf neighbors detailed
+      - show bfd peers detailed
+  tasks:
+    - name: Validate gateway identifier for output filename
+      ansible.builtin.assert:
+        that:
+          - inventory_hostname is match('^[A-Za-z0-9_.-]+$')
+          - inventory_hostname not in ['.', '..']
+        quiet: true
+
+    - name: Create protected controller output directory
+      ansible.builtin.file:
+        path: "{{ navis_checkpoint_output_dir }}"
+        state: directory
+        mode: '0700'
+      delegate_to: localhost
+
+    - name: Run read-only Gaia clish commands separately
+      ansible.builtin.raw: "clish -c '{{ item }}'"
+      loop: "{{ navis_gaia_commands }}"
+      register: gaia_collection
+      ignore_errors: true
+      no_log: true
+
+    - name: Initialize sanitized export list
+      ansible.builtin.set_fact:
+        gaia_export_results: []
+      no_log: true
+
+    - name: Redact authentication secrets before persisting
+      ansible.builtin.set_fact:
+        gaia_export_results: >-
+          {{ (gaia_export_results | default([])) + [{
+            'command': item.item,
+            'failed': item.failed | default(false),
+            'stdout': (
+              (item.stdout | default(''))
+              | regex_replace('(?im)^.*(secret|password|md5|simple-password|auth-key|key-string).*$', '# navis-redacted-sensitive-line')
+            )
+          }] }}
+      loop: "{{ gaia_collection.results }}"
+      no_log: true
+
+    - name: Save Gaia routing export on the controller
+      ansible.builtin.copy:
+        dest: "{{ navis_checkpoint_output_dir }}/{{ inventory_hostname }}.json"
+        mode: '0600'
+        content: "{{ {'device_id': inventory_hostname, 'collected_at': now(utc=true, fmt='%Y-%m-%dT%H:%M:%SZ'), 'vrf': navis_gaia_vrf | default('default'), 'coverage': 'partial', 'results': gaia_export_results} | to_nice_json }}"
+      delegate_to: localhost
+      no_log: true
+
+    - name: Report completion without printing device data
+      ansible.builtin.debug:
+        msg: "Saved partial Check Point Gaia routing collection for {{ inventory_hostname }}."

@@ -9,6 +9,15 @@
     f5_commands:
       - {name: configured-routes, command: 'list net route all-properties'}
       - {name: route-domains, command: 'list net route-domain all-properties'}
+      - {name: self-ips, command: 'list net self all-properties'}
+      - {name: vlans, command: 'list net vlan all-properties'}
+      - {name: active-routes, command: 'show net route'}
+      - {name: imish-running-config, command: 'run util imish -e "show running-config"'}
+      - {name: imish-bgp-neighbors, command: 'run util imish -e "show ip bgp neighbors"'}
+      - {name: imish-ospf-interface, command: 'run util imish -e "show ip ospf interface"'}
+      - {name: imish-ospf-neighbor, command: 'run util imish -e "show ip ospf neighbor detail"'}
+      - {name: imish-bfd-session, command: 'run util imish -e "show bfd session"'}
+      - {name: imish-ip-route, command: 'run util imish -e "show ip route"'}
       - {name: virtual-addresses, command: 'list ltm virtual-address all-properties'}
       - {name: firewall-policies, command: 'list security firewall policy all-properties'}
       - {name: firewall-rule-lists, command: 'list security firewall rule-list all-properties'}
@@ -58,15 +67,15 @@
       register: f5_command_results
       ignore_errors: true
       no_log: true
-    - name: Save each successful result and record failures
+    - name: Save each successful result and record failures (redacting auth secrets)
       ansible.builtin.copy:
         dest: '{{ f5_output_dir }}/{{ item.item.name }}.json'
-        content: '{{ {"command": item.item.command, "failed": item.failed | default(false), "stdout": item.stdout | default([])} | to_nice_json }}'
+        content: '{{ {"command": item.item.command, "failed": item.failed | default(false), "stdout": (item.stdout | default([]) | map("regex_replace", "(?im)^.*(password|secret|key-string|authentication-key|md5).*$", "! navis-redacted-sensitive-line") | list)} | to_nice_json }}'
         mode: '0600'
       loop: '{{ f5_command_results.results }}'
       no_log: true
     - name: Mark incomplete coverage
       ansible.builtin.copy:
         dest: '{{ f5_output_dir }}/metadata.json'
-        content: '{{ {"coverage": "partial", "reason": "selected configuration only; operational routes, advertisements and effective security require further collection"} | to_nice_json }}'
+        content: '{{ {"coverage": "partial", "reason": "selected configuration and imish routing evidence; verify route-domain scoping and operational state"} | to_nice_json }}'
         mode: '0600'
