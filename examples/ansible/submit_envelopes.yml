@@ -1,0 +1,110 @@
+---
+- name: Submit normalized collector envelopes to Navis and optionally run a routing audit
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    navis_validate_certs: true
+    navis_poll_retries: 20
+    navis_poll_delay: 3
+    navis_run_routing_audit: false
+    navis_audit_profile: enterprise_default
+  tasks:
+    - name: Validate required inputs
+      ansible.builtin.assert:
+        that:
+          - navis_url is defined
+          - navis_token is defined
+          - envelopes_file is defined
+        quiet: true
+      no_log: true
+
+    - name: Load normalized envelope array from collector CLI output
+      ansible.builtin.set_fact:
+        navis_envelopes: "{{ lookup('file', envelopes_file) | from_json }}"
+        navis_run_id: "{{ navis_collection_run_id | default('ansible-' ~ lookup('pipe', 'date -u +%Y%m%dT%H%M%SZ')) }}"
+      no_log: true
+
+    - name: Verify envelope array is non-empty
+      ansible.builtin.assert:
+        that:
+          - navis_envelopes is sequence
+          - navis_envelopes | length > 0
+        fail_msg: "envelopes_file must contain a non-empty JSON array of Navis ingestion envelopes."
+
+    - name: Submit each normalized envelope to POST /v1/ingestions
+      ansible.builtin.uri:
+        url: "{{ navis_url | regex_replace('/+$', '') }}/v1/ingestions"
+        method: POST
+        headers:
+          Authorization: "Bearer {{ navis_token }}"
+        body_format: json
+        body: >-
+          {{ item | combine({
+            'collection_run_id': navis_run_id,
+            'expected_submissions': navis_envelopes | length
+          }) }}
+        status_code: 202
+        validate_certs: "{{ navis_validate_certs }}"
+      loop: "{{ navis_envelopes }}"
+      register: navis_submissions
+      no_log: true
+
+    - name: Poll normalization outcomes per submission
+      ansible.builtin.uri:
+        url: "{{ navis_url | regex_replace('/+$', '') }}/v1/ingestions/{{ item.json.ingestion_id }}"
+        method: GET
+        headers:
+          Authorization: "Bearer {{ navis_token }}"
+        status_code: 200
+        validate_certs: "{{ navis_validate_certs }}"
+      loop: "{{ navis_submissions.results }}"
+      register: navis_poll_results
+      until: navis_poll_results.json.status in ['processed', 'raw_only'] or navis_poll_results.json.processing_error is not none
+      retries: "{{ navis_poll_retries | int }}"
+      delay: "{{ navis_poll_delay | int }}"
+      no_log: true
+
+    - name: Report per-envelope processing summary
+      ansible.builtin.debug:
+        msg:
+          ingestion_id: "{{ item.item.json.ingestion_id }}"
+          data_type: "{{ item.json.data_type }}"
+          status: "{{ item.json.status }}"
+          processed_items: "{{ item.json.processed_items }}"
+          processing_error: "{{ item.json.processing_error }}"
+      loop: "{{ navis_poll_results.results }}"
+
+    - name: Fail if any envelope encountered a processing error
+      ansible.builtin.assert:
+        that:
+          - item.json.processing_error is none
+          - item.json.status in ['processed', 'raw_only']
+        fail_msg: "Envelope {{ item.item.json.ingestion_id }} ({{ item.json.data_type }}) failed: {{ item.json.processing_error }}"
+      loop: "{{ navis_poll_results.results }}"
+
+    - name: Optionally trigger routing control-plane audit
+      ansible.builtin.uri:
+        url: "{{ navis_url | regex_replace('/+$', '') }}/v1/routing-audits"
+        method: POST
+        headers:
+          Authorization: "Bearer {{ navis_token }}"
+        body_format: json
+        body: >-
+          {{ {'profile': navis_audit_profile}
+             | combine({'graph_build_id': navis_graph_build_id} if navis_graph_build_id is defined else {})
+             | combine({'topology_name': navis_topology_name} if navis_topology_name is defined else {})
+             | combine({'namespace': navis_audit_namespace} if navis_audit_namespace is defined else {}) }}
+        status_code: 201
+        validate_certs: "{{ navis_validate_certs }}"
+      register: navis_audit_result
+      when: navis_run_routing_audit | bool
+      no_log: true
+
+    - name: Print routing audit summary
+      ansible.builtin.debug:
+        msg:
+          audit_id: "{{ navis_audit_result.json.audit_id }}"
+          graph_build_id: "{{ navis_audit_result.json.graph_build_id }}"
+          summary: "{{ navis_audit_result.json.summary }}"
+      when: navis_run_routing_audit | bool

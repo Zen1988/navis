@@ -3,6 +3,7 @@ import argparse
 import json
 from pathlib import Path
 from navis_common.ios_adapter import normalized_submissions
+from navis_common.ios_routing import translate_ios_control_plane
 
 
 def main():
@@ -12,7 +13,16 @@ def main():
     parser.add_argument('--external-device-id', required=True)
     args = parser.parse_args()
     export = json.loads(args.export.read_text(encoding='utf-8-sig'))
-    print(json.dumps(normalized_submissions(export, args.namespace, args.external_device_id), indent=2))
+    requests = normalized_submissions(export, args.namespace, args.external_device_id)
+    protos, bfds = translate_ios_control_plane(export)
+    base = dict(source=dict(namespace=args.namespace, external_device_id=args.external_device_id),
+                adapter=dict(name='navis', input_format='normalized-json', format_version='1'),
+                collected_at=export['collected_at'], completeness='partial')
+    if protos:
+        requests.append({**base, 'data_type': 'routing_protocol', 'payload': dict(entries=protos)})
+    if bfds:
+        requests.append({**base, 'data_type': 'bfd', 'payload': dict(entries=bfds)})
+    print(json.dumps(requests, indent=2))
 
 
 if __name__ == '__main__':

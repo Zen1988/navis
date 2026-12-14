@@ -13,12 +13,16 @@ Staging is not normalization or graph creation. A matching time-valid device ide
 | Data needed | Current normalized input | Gap |
 | --- | --- | --- |
 | Device and firmware | Staged raw | No normalized device importer or automated identity reconciliation |
-| Interfaces | `entries`: `name`, `kind`, `addresses`; optional `native_id`, `parent`, `vrf`, `operational_state`, `vlans`, `config` | VLANs are details, not segment membership; separate submissions create separate snapshots |
-| Route | `entries`: `vrf`, `destination`, `next_hop`, `interface` | One next hop per entry; no route selection, discard routes or metrics in this format |
+| Interfaces | `entries`: `name`, `kind`, `addresses`; optional `native_id`, `parent`, `vrf`, `operational_state`, `vlans`, `config` (including `ip_mtu`) | VLANs are details, not segment membership; separate submissions create separate snapshots |
+| Route | `entries`: `vrf`, `destination`, `next_hop`, `interface`; optional `route_type`, `protocol`, `preference` (AD), `metric`, `installed`, `tag`, `tracking`, `protocol_attributes`, `details`; payload `table_kind` (`installed`, `full_rib`, `candidate_rib`, `configured_static`) | One next hop per entry; forwarding trace uses only `installed` evidence while `full_rib` powers routing audits |
+| Routing control plane | `data_type: "routing_protocol"` (`vrf`, `protocol`, `local_asn`, `router_id`, `admin_distances`, `default_timers`, `graceful_restart`, `redistribution`, `peers[]`, `ospf_interfaces[]`) | Auth blocks accept only `{enabled, mode}` — secret keys are strictly rejected |
+| BFD | `data_type: "bfd"` (`vrf`, `peer_address`, optional `interface`, `local_address`, `session_state`, configured/negotiated timers, `effective_detect_ms`, `c_bit_independent`, `clients`) | Live operational verification varies by collector permissions |
 | MAC | `entries`: `interface`, `mac`, `vlan` | Native interface ID must match interface inventory; no multi-VLAN/segment inference |
 | Neighbor | `entries`: `interface`, `vrf`, `ip`, `mac`, `state` | No unresolved neighbors without MAC |
-| Policy and NAT | Rule metadata and `selectors` as specified in `docs/API.md` | Groups, ranges, schedules, source ports, native semantics and complete rule evaluation are missing |
-| Topology, F5/Avi virtual services | Staged raw only | No topology or load-balancer normalization |
+| Policy and NAT | Rule metadata and `selectors` as specified in `docs/API.md` | Schedules, runtime App-ID/sessions and complete vendor policy evaluation remain partial |
+| Topology, F5/Avi virtual services | `data_type: "topology"` links or raw evidence | Load-balancer runtime placement/selection remains partial |
+
+Use `submit_envelopes.yml` to post the JSON envelope array produced by any vendor `normalize*.py` CLI, poll ingestion status, and optionally trigger `POST /v1/routing-audits`.
 
 Vendor-specific responses must first be transformed into the applicable normalized structure. Never report complete coverage for a partial API query or missing pagination. The schema and ingestion are not yet sufficient to analyze all listed products end to end.
 

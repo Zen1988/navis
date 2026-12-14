@@ -118,4 +118,3 @@
         dest: "{{ nsx_output_dir }}/metadata.json"
         mode: '0600'
         content: "{{ {'manager_id': nsx_manager_id, 'collected_at': now(utc=true, fmt='%Y-%m-%dT%H:%M:%SZ'), 'tier0_ids': nsx_target_tier0s, 'coverage': 'partial', 'reason': 'Tier-0 Policy API routing config and operational status; verify edge transport node realization'} | to_nice_json }}"
-        mode: '0600'
